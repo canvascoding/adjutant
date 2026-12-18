@@ -366,6 +366,7 @@ public sealed class McpOAuthIntegrationTests
         await AssertAccountListAsync(a, "mail-a", "mail-c");
         await AssertAccountListAsync(b, "mail-b");
         await AssertAccountDeniedAsync(a, "search_emails", new() { ["accountId"] = "mail-b", ["query"] = "test" });
+        await AssertAccountDeniedAsync(a, "list_mail_folders", new() { ["accountId"] = "mail-b" });
         await AssertAccountDeniedAsync(b, "delete_email", new() { ["accountId"] = "mail-a", ["emailId"] = "test" });
 
         using var response = await RefreshAsync(first.RefreshToken!);

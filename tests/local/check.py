@@ -96,6 +96,15 @@ def seed():
             c.create("Sent")
             c.create("Drafts")
             if name == "alice":
+                sep = re.search(rb' "([^"]+)" ', c.list()[1][0])[1].decode()
+                sample = EmailMessage()
+                sample["From"], sample["To"] = "school@local.test", "lima@local.test"
+                sample["Cc"], sample["Subject"] = "copy@local.test", "Exam"
+                sample.set_content("Schiller appointment")
+                for path in ["Schools", "Schools"+sep+"Friedrich Schiller", "Trash", "Spam"]:
+                    assert c.create('"'+path+'"')[0] == "OK"
+                    if path != "Schools":
+                        assert c.append('"'+path+'"', None, None, sample.as_bytes())[0] == "OK"
                 m = EmailMessage()
                 m["From"], m["To"] = "source@local.test", "alice@local.test"
                 m["Subject"], m["Message-ID"] = "Original", "<case@local.test>"
@@ -287,6 +296,28 @@ def main():
     assert not next(a for a in accounts if a["accountId"] == "calendar")["permissions"]["calendarWrite"]
     print("PASS MCP auth, sender selection and annotations", len(tools))
     alice = dict(accountId="alice")
+    folders = call("list_mail_folders", **alice)["folders"]
+    school, = [f for f in folders if f["name"] == "Friedrich Schiller"]
+    assert school["path"] == "Schools"+school["separator"]+school["name"] and school["included"]
+    assert all(not f["included"] for f in folders if f["name"] in ("Spam", "Trash"))
+    assert not any("Schiller" in f["path"] for f in call("list_mail_folders", accountId="bob")["folders"])
+    def find(query="Schiller", **args):
+        return call("search_emails", **alice, query=query, **args)
+    hit, = find()["emails"]
+    assert hit["folder"] == school["path"] and not hit["isRead"]
+    assert find(folder="Friedrich Schiller")["emails"] == [hit]
+    assert find(folder=school["path"])["emails"] == [hit]
+    assert find(query="", sender="school@local.test", recipient="copy@local.test", subject="Exam", body="appointment")["emails"] == [hit]
+    assert find(query="", sender="school", recipient="copy")["emails"] == [hit]
+    assert find(query="lima")["emails"] == [hit]
+    assert find(query="copy")["emails"] == [hit]
+    assert find(toDate=hit["receivedDateTime"][:10])["emails"] == [hit]
+    assert not find(sender="other")["emails"]
+    assert find(folder="Trash")["emails"][0]["folder"] == "Trash"
+    assert school["path"] in str(find(folder="Colegio Friedrich von Schiller")["warnings"])
+    assert not call("get_email_details", **alice, emailId=hit["id"])["isRead"]
+    assert not find()["emails"][0]["isRead"]
+    print("PASS nested folders, global and filtered search, isolation, suggestions, spam/trash and unread flags")
     src = dict(**alice, emailId=call("get_emails", **alice)["emails"][0]["id"])
     assert not call("get_emails", accountId="bob")["emails"]
     detail = call("get_email_details", **src)

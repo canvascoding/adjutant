@@ -129,7 +129,13 @@ internal static class ChatGptReadResults
                 size = new { type = "integer" }, sha256 = str, expiresAt = str }, null, "File imported."),
             ["list_accounts"] = Result(new { accounts }, "accounts", "accounts"),
             ["get_emails"] = mailList,
-            ["search_emails"] = mailList,
+            ["list_mail_folders"] = Result(new { accountId = str, folders = ArrayOf(ObjectOf(new
+                { path = str, name = str, separator = str, selectable = flag, included = flag })) }, "folders", "folders"),
+            ["search_emails"] = Result(new { emails = ArrayOf(ObjectOf(new
+            {
+                id = str, accountId = str, folder = optional, subject = str, from = str, receivedDateTime = str,
+                isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional
+            })), warnings }, "emails", "messages"),
             ["list_calendars"] = Result(new { calendars, warnings }, "calendars", "calendars"),
             ["get_calendar_events"] = Result(new { timezone = str, events, warnings }, "events", "events"),
             ["get_email_details"] = Result(new

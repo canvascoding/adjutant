@@ -220,7 +220,7 @@ public sealed class PublicProfileTests
         var schemas = Result(body).GetProperty("tools").EnumerateArray()
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
-        Assert.AreEqual(reviewed ? 15 : 7, schemas.Count);
+        Assert.AreEqual(reviewed ? 16 : 8, schemas.Count);
         foreach (var name in new[] { "create_draft", "create_response_draft", "update_draft", "send_draft",
             "create_event", "update_event", "import_chatgpt_file" })
             Assert.AreEqual(reviewed, body.Contains($"\"name\":\"{name}\""), name);
@@ -452,6 +452,8 @@ public sealed class PublicProfileTests
         var eventId = events.GetProperty("events")[0].GetProperty("id").GetString();
         var detail = await Call("get_calendar_event_details", new { accountId = "digest", calendarId, eventId, timeZone = "UTC" });
         Assert.AreEqual("Digest fixture", detail.GetProperty("subject").GetString());
+        var folders = await Call("list_mail_folders", new { accountId = "own" });
+        Assert.IsTrue(folders.GetProperty("folders").EnumerateArray().Any(f => f.GetProperty("path").GetString() == "INBOX"));
         var search = await Call("search_emails", new { accountId = "own", query = "Original" });
         Assert.IsTrue(search.GetProperty("emails").GetArrayLength() > 0);
         var inbox = await Call("get_emails", new { accountId = "own" });

@@ -23,7 +23,7 @@ namespace Adjutant.Core.Providers;
 /// Gmail (host names, sent/trash folders) but every value can be overridden per
 /// account, so the provider works for any IMAP host.
 /// </summary>
-public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisposable
+public partial class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisposable
 {
     public const string DefaultImapHost = "imap.gmail.com";
     public const int DefaultImapPort = 993;
@@ -1147,6 +1147,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
         return new EmailMessage
         {
             Id = FormatEmailId(folder, uidValidity, s.UniqueId.Id),
+            Folder = folder,
             AccountId = accountId,
             Subject = envelope?.Subject ?? string.Empty,
             From = from?.Address ?? string.Empty,

@@ -19,7 +19,7 @@ internal static class ReviewedTools
         bool Allowed(string? name, System.Security.Claims.ClaimsPrincipal? principal) => name switch
         {
             "list_accounts" or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
-                or "get_emails" or "search_emails" or "get_email_details" => true,
+                or "get_emails" or "list_mail_folders" or "search_emails" or "get_email_details" => true,
             "get_email_attachment" or "export_attachment" => profile.Export || profile.CanWrite(principal),
             "create_draft" or "create_response_draft" or "update_draft" or "send_draft"
                 or "import_chatgpt_file" or "create_event" or "update_event"

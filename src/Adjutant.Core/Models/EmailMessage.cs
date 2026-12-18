@@ -14,6 +14,7 @@ public class EmailMessage
     /// Account ID this email belongs to
     /// </summary>
     public required string AccountId { get; init; }
+    public string? Folder { get; init; }
     
     /// <summary>
     /// Email subject
