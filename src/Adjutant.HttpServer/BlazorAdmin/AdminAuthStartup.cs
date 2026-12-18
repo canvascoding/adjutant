@@ -19,7 +19,8 @@ public static class AdminAuthStartup
         var config = app.Services.GetRequiredService<IOptionsMonitor<AdminAuthConfiguration>>().CurrentValue;
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Adjutant.AdminAuth");
 
-        EnsureAdminToken(app.Services.GetRequiredService<IAdminTokenStore>(), logger, Console.Out);
+        if (app.Services.GetService<PublicProfile>() is null)
+            EnsureAdminToken(app.Services.GetRequiredService<IAdminTokenStore>(), logger, Console.Out);
 
         var providers = config.ConfiguredProviderSchemes().ToList();
         if (providers.Count > 0)
@@ -53,6 +54,7 @@ public static class AdminAuthStartup
         // provider can be added later without a restart, and the code must already exist when
         // that first sign-in arrives. On its own it grants nothing — it is only accepted
         // alongside an identity a provider has already verified.
+        if (app.Services.GetService<PublicProfile>() is not null) throw new InvalidOperationException("Missing allow-list.");
         var claimCode = app.Services.GetRequiredService<IAdminClaimCodeService>();
         var code = claimCode.Issue();
 

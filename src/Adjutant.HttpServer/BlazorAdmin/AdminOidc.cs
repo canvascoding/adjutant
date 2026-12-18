@@ -333,6 +333,9 @@ public sealed class AdminSignInProcessor
         // disqualifying and an absent claim as the provider not making the assertion either way
         // — refusing on absence would lock out Entra entirely.
         var emailVerified = principal?.FindFirst("email_verified")?.Value;
+        if (context.HttpContext.RequestServices?.GetService<Security.PublicProfile>() is not null &&
+            (scheme != AdminOidc.GoogleScheme || string.IsNullOrWhiteSpace(subject) || emailVerified is null))
+            return Deny(context, "unverified");
         if (emailVerified is not null &&
             !string.Equals(emailVerified, "true", StringComparison.OrdinalIgnoreCase))
         {

@@ -35,7 +35,7 @@ public static class AdminRateLimiting
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
 
-    public static IServiceCollection AddAdminRateLimiting(this IServiceCollection services)
+    public static IServiceCollection AddAdminRateLimiting(this IServiceCollection services, bool hardened = false)
     {
         services.AddRateLimiter(options =>
         {
@@ -54,7 +54,7 @@ public static class AdminRateLimiting
                     .CreateLogger("Adjutant.RateLimit")
                     .LogWarning("Rate limited {Method} {Path} from {RemoteIp}",
                         context.HttpContext.Request.Method,
-                        context.HttpContext.Request.Path,
+                        (context.HttpContext.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unknown",
                         context.HttpContext.Connection.RemoteIpAddress);
 
                 await context.HttpContext.Response.WriteAsJsonAsync(
@@ -62,7 +62,7 @@ public static class AdminRateLimiting
                     cancellationToken);
             };
 
-            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+            var routes = PartitionedRateLimiter.Create<HttpContext, string>(context =>
             {
                 if (IsSignInPath(context.Request.Path))
                 {
@@ -103,7 +103,7 @@ public static class AdminRateLimiting
                 if (IsMcpPath(context.Request.Path))
                 {
                     return RateLimitPartition.GetFixedWindowLimiter(
-                        $"mcp:{McpClientKey(context)}",
+                        $"mcp:{(hardened ? ClientKey(context) : McpClientKey(context))}",
                         _ => new FixedWindowRateLimiterOptions
                         {
                             PermitLimit = McpPermitLimit,
@@ -114,8 +114,15 @@ public static class AdminRateLimiting
 
                 return RateLimitPartition.GetNoLimiter("unlimited");
             });
+            options.GlobalLimiter = hardened ? PartitionedRateLimiter.CreateChained(
+                PartitionedRateLimiter.Create<HttpContext, string>(_ => RateLimitPartition.GetConcurrencyLimiter(
+                    "all", _ => new ConcurrencyLimiterOptions { PermitLimit = 32 })),
+                PartitionedRateLimiter.Create<HttpContext, string>(_ => RateLimitPartition.GetFixedWindowLimiter(
+                    "all", _ => new FixedWindowRateLimiterOptions { PermitLimit = 1200, Window = Window })),
+                PartitionedRateLimiter.Create<HttpContext, string>(context => RateLimitPartition.GetFixedWindowLimiter(
+                    ClientKey(context), _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = Window })),
+                routes) : routes;
         });
-
         return services;
     }
 

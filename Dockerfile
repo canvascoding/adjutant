@@ -6,7 +6,7 @@
 
 # Stage 1: Build. Runs on the build machine's own platform and cross-compiles for the
 # target, because the .NET SDK crashes under QEMU emulation.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS build
 ARG TARGETARCH
 WORKDIR /src
 
@@ -35,8 +35,16 @@ RUN dotnet publish Adjutant.HttpServer/Adjutant.HttpServer.csproj \
     /p:UseAppHost=false
 
 # Stage 2: Runtime
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:48d998547a4ababd526e52f9d11420393ca8671648025978813ec7f46feae8b4 AS runtime
 WORKDIR /app
+
+# The pinned Ubuntu amd64 layer predates the perl-base security update.
+RUN if ! dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge 5.38.2-3.2ubuntu0.9; then \
+        apt-get update -o APT::Update::Error-Mode=any && \
+        apt-get install -y --no-install-recommends --only-upgrade perl-base && \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge 5.38.2-3.2ubuntu0.9 && \
+        find /var/lib/apt/lists -mindepth 1 -delete; \
+    fi
 
 # Create non-root user for security
 RUN groupadd -r mcpuser && useradd -r -g mcpuser -d /app -s /sbin/nologin mcpuser

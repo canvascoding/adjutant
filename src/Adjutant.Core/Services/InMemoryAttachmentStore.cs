@@ -79,7 +79,7 @@ public sealed class InMemoryAttachmentStore : IAttachmentStore
                 if (ownerBytes > _options.MaxBytesPerOwner)
                     return AttachmentPutResult.OwnerQuotaFull;
             }
-            if (_totalBytes + bytes.Length > _options.MaxTotalBytes)
+            if (_entries.Count >= 1024 || _totalBytes + bytes.Length > _options.MaxTotalBytes)
             {
                 return AttachmentPutResult.CacheFull;
             }

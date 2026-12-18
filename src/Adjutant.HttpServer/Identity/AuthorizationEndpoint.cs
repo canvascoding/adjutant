@@ -33,6 +33,9 @@ internal static class AuthorizationEndpoint
     public const string AllowedAccountsProperty = "allowedAccounts";
     internal const string AdminTokenSubject = "admin";
 
+    /// <summary>Public tool access the user approved. Absent for legacy sessions.</summary>
+    internal const string ProfileClaim = "mcp:public_profile";
+
     /// <summary>Claim (in tokens) naming the provider that vouched for the owner, as in the console cookie.</summary>
     public const string ProviderClaim = "idp";
 
@@ -111,10 +114,14 @@ internal static class AuthorizationEndpoint
             return Reject(Errors.AccessDenied, "Connecting an app needs a Google or Microsoft sign-in, not the admin token.");
 
         var owner = AdminSessionPolicy.GetOwner(user);
+        var profile = http.RequestServices.GetService<PublicProfile>();
+        var hardened = profile is not null;
+        if (hardened && (owner is null || http.Request.Form[McpAccountSelection.ModeField] != McpAccountSelection.Selected))
+            return Reject(Errors.InvalidRequest, "Explicit account selection required.");
         string[] allowedAccounts;
         try
         {
-            allowedAccounts = await McpAccountSelection.ResolveAsync(accounts, owner, adminUsers.IsInstanceAdmin(owner),
+            allowedAccounts = await McpAccountSelection.ResolveAsync(accounts, owner, !hardened && adminUsers.IsInstanceAdmin(owner),
                 http.Request.Form[McpAccountSelection.ModeField].ToString(),
                 http.Request.Form[McpAccountSelection.AccountField]);
         }
@@ -127,6 +134,8 @@ internal static class AuthorizationEndpoint
         var subject = owner ?? AdminTokenSubject;
 
         var identity = new ClaimsIdentity(TokenValidationParameters.DefaultAuthenticationType, Claims.Name, Claims.Role);
+        if (profile is not null)
+            identity.SetClaim(ProfileClaim, profile.Export ? "read-export" : "read");
         identity.SetClaim(Claims.Subject, subject)
             .SetClaim(Claims.Name, user.FindFirstValue(ClaimTypes.Name) ?? subject)
             .SetClaim(ProviderClaim, provider);

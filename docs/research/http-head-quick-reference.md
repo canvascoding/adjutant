@@ -81,7 +81,7 @@ Container                     User's Phone
 ADJUTANT_ADMIN_TOKEN=<secret-token>
 
 # Usage
-curl -H "X-Admin-Token: secret-token" \
+curl -H "X-Admin-Token: <ADMIN_TOKEN>" \
   http://localhost:8080/admin/accounts
 ```
 

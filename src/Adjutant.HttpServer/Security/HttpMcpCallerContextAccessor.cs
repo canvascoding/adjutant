@@ -17,7 +17,7 @@ namespace Adjutant.HttpServer.Security;
 internal sealed class HttpMcpCallerContextAccessor(
     IHttpContextAccessor http,
     IAdminUserStore users,
-    ILogger<HttpMcpCallerContextAccessor> logger) : IMcpCallerContextAccessor
+    ILogger<HttpMcpCallerContextAccessor> logger, PublicProfile? profile = null) : IMcpCallerContextAccessor
 {
     private readonly AsyncLocal<McpCallerContext?> _activeCaller = new();
     private static readonly McpCallerContext Anonymous = new(null, null, []);
@@ -61,7 +61,7 @@ internal sealed class HttpMcpCallerContextAccessor(
         ArgumentNullException.ThrowIfNull(caller);
         // The role may have changed since the link was made; read it again.
         if (caller.UserId is { } owner)
-            caller = caller with { IsInstanceAdmin = users.IsInstanceAdmin(owner) };
+            caller = caller with { IsInstanceAdmin = profile is null && users.IsInstanceAdmin(owner) };
         var previous = _activeCaller.Value;
         _activeCaller.Value = caller;
         try
@@ -87,7 +87,7 @@ internal sealed class HttpMcpCallerContextAccessor(
             return new McpCallerContext(owner,
                 keyId, allowedAccounts,
                 identity.FindFirst(McpApiKeyHandler.OrganizationClaimType)?.Value ?? AccountInfo.DefaultOrganizationId,
-                IsInstanceAdmin: owner is not null && users.IsInstanceAdmin(owner));
+                IsInstanceAdmin: profile is null && owner is not null && users.IsInstanceAdmin(owner));
         }
 
         if (identity.FindFirst(Claims.Subject)?.Value is { } subject
@@ -95,7 +95,7 @@ internal sealed class HttpMcpCallerContextAccessor(
         {
             var owner = subject == AuthorizationEndpoint.AdminTokenSubject ? null : subject;
             return new McpCallerContext(owner, authorizationId, allowedAccounts,
-                IsInstanceAdmin: owner is not null && users.IsInstanceAdmin(owner));
+                IsInstanceAdmin: profile is null && owner is not null && users.IsInstanceAdmin(owner));
         }
 
         return null;

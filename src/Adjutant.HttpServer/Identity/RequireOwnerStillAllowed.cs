@@ -4,6 +4,8 @@ using Adjutant.Core.Security;
 using Adjutant.HttpServer.BlazorAdmin;
 using Microsoft.Extensions.Options;
 using OpenIddict.Validation;
+using Adjutant.HttpServer.Security;
+using OpenIddict.Abstractions;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace Adjutant.HttpServer.Identity;
@@ -19,7 +21,7 @@ internal sealed class RequireOwnerStillAllowed(
     OAuthAvailability availability,
     IOptionsMonitor<AdminAuthConfiguration> adminAuth,
     IAdminUserStore adminUsers,
-    IHostEnvironment environment) : IOpenIddictValidationHandler<OpenIddictValidationEvents.ValidateTokenContext>
+    IHostEnvironment environment, PublicProfile? profile = null) : IOpenIddictValidationHandler<OpenIddictValidationEvents.ValidateTokenContext>
 {
     public static OpenIddictValidationHandlerDescriptor Descriptor { get; } =
         OpenIddictValidationHandlerDescriptor.CreateBuilder<OpenIddictValidationEvents.ValidateTokenContext>()
@@ -34,13 +36,19 @@ internal sealed class RequireOwnerStillAllowed(
         if (context.IsRejected || context.Principal is not { } principal)
             return ValueTask.CompletedTask;
 
-        if (!IsStillAllowed(principal, availability.IsAvailable, adminAuth.CurrentValue, adminUsers, environment.IsDevelopment()))
+        // A configuration change must never expand an already approved grant.
+        var grant = principal.FindFirst(AuthorizationEndpoint.ProfileClaim)?.Value;
+        if ((profile is null && grant is not null) ||
+            (profile is not null && (grant != (profile.Export ? "read-export" : "read") ||
+            !principal.HasPresenter(PublicProfile.Client) ||
+            !principal.HasClaim(c => c.Type == McpAccountSelection.ClaimType) ||
+            principal.FindFirst(AuthorizationEndpoint.ProviderClaim)?.Value != AdminOidc.GoogleScheme)) ||
+            !IsStillAllowed(principal, availability.IsAvailable, adminAuth.CurrentValue, adminUsers, environment.IsDevelopment()))
         {
             context.Reject(
                 error: Errors.InvalidToken,
                 description: "The account that connected this app can no longer use this Adjutant server.");
         }
-
         return ValueTask.CompletedTask;
     }
 

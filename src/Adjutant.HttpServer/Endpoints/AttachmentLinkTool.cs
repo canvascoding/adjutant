@@ -139,3 +139,13 @@ public sealed class AttachmentLinkTool(
         return string.IsNullOrWhiteSpace(safe) || safe is "." or ".." ? "attachment" : safe;
     }
 }
+
+/// <summary>Expose only export in the read-only profile. No upload or generic link tools.</summary>
+[McpServerToolType]
+public sealed class ExportOnlyTool(AttachmentLinkTool tool)
+{
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false)]
+    [Description("Only on explicit request, return a single-use HTTPS link to the original stashed attachment.")]
+    public CallToolResult ExportAttachment(string attachmentId)
+        => tool.ExportAttachment(attachmentId);
+}

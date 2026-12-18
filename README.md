@@ -1,5 +1,7 @@
 # Adjutant
 
+> **Internet exposure** — The default configuration retains legacy credentials and write tools. Keep it private. For a personal read-only ChatGPT endpoint, explicitly enable the [public profile](docs/public-profile.md) and verify the proxy configuration before routing traffic.
+>
 > **Fork behavior** — HTTP delivery requires an explicitly selected IMAP account and one-time human approval. HTTP calendars are read-only. See [local tests and send approval](docs/local-mail-safety.md) before following the upstream instructions below.
 
 A Model Context Protocol (MCP) server that gives AI assistants access to email, calendar, and contact data across multiple accounts — Microsoft 365, Outlook.com, Google Workspace, IMAP/SMTP mailboxes, CalDAV/CardDAV (including iCloud), ICS feeds, and JSON calendar files.

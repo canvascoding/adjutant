@@ -1,0 +1,72 @@
+# Persönlicher ChatGPT-Zugang und lokales Sicherheitsaudit
+
+Stand 18. Dezember 2026 · Phase 4a bis 4c · lokale Tests mit synthetischen Konten
+
+**Für Staging vorbereitet. Die Standardkonfiguration bleibt privat.** Das neue HTTP-Profil wird ausdrücklich eingeschaltet. Ein fehlender Schalter lässt die bisherigen Funktionen einschließlich API-Schlüsseln, Ersteinrichtung und Schreibwerkzeugen aktiv. Der stdio-Server bleibt unverändert. Kein paralleler Zugriff per stdio auf dieselben Daten. Vor dem Öffnen einer Route die wirksame Konfiguration und den HTTP-Zugriff prüfen.
+
+## Konfiguration für späteres Staging
+
+Eine Instanz mit eigenem leerem Volume unter `/app/data`, internem Port 8080 und ohne Host-Port. Beispielwerte mit spitzen Klammern ersetzen. Geheimnisse ausschließlich in der geschützten Laufzeitkonfiguration hinterlegen.
+
+```text
+ASPNETCORE_ENVIRONMENT=Production
+ADJUTANT_CONFIG=/app/data
+ADJUTANT_PublicProfile__Enabled=true
+ADJUTANT_PublicProfile__Proxy=<feste Socket-IP des öffentlichen Traefik-Proxys>
+ADJUTANT_PublicProfile__AllowAttachmentExport=false
+ADJUTANT_Adjutant__ExternalBaseUrl=https://mail-mcp-staging.coolify.canvas.holdings
+ADJUTANT_Adjutant__Mcp__RequireApiKey=true
+ADJUTANT_Adjutant__Mcp__EnableOAuth=true
+ADJUTANT_AdminAuth__AllowTokenLogin=false
+ADJUTANT_AdminAuth__AllowedEmails__0=<eine vollständige Adresse>
+ADJUTANT_AdminAuth__Providers__google__Authority=https://accounts.google.com
+ADJUTANT_AdminAuth__Providers__google__ClientId=<OIDC-Webclient>
+ADJUTANT_AdminAuth__Providers__google__ClientSecret=<Runtime-Secret>
+```
+
+- Für die persönliche Instanz ist Google als einziger Anmeldeanbieter festgelegt. MFA beim Anbieter aktivieren. Exakte Rücksprungadresse des Webclients ist die externe Basis-URL plus `/admin/auth/signin/google`. Die Anmeldung verlangt eine verifizierte E-Mail und eine Benutzerkennung. Änderungen an Anmeldekonfiguration, Origin und Profil erfordern einen Neustart. Die Sperrung eines Benutzers wird bei der Tokenprüfung berücksichtigt.
+- Die optionale Variable `ADJUTANT_PublicProfile__AdminProxy` bezeichnet eine **andere, feste** Socket-IP eines nur privat erreichbaren Gateways, etwa über Tailscale. Ohne diese Variable bleibt die Verwaltung gesperrt. Derselbe Hostname und HTTPS gelten auf beiden Wegen. Die private Konsole verlangt weiterhin eine Anmeldung. Keine IP aus dem öffentlichen Pool als privaten Peer eintragen. Das Netz isolieren und Adresswiederverwendung verhindern. Ein zweiter Router im selben Traefik-Prozess reicht nicht.
+- Beide Gateways müssen eingehende Weiterleitungsheader bereinigen und den letzten Hop korrekt setzen. Automatische ASP.NET-Weiterleitung ausgeschaltet lassen. Der Server akzeptiert genau einen Hop. Nur lokale Healthchecks direkt zum Container. Außerhalb des Profils gelten nun die Standardvertrauensregeln von ASP.NET für Proxies.
+- [Traefik-Testkonfiguration](../tests/local/edge.yml) als Referenz für Limits und abgeschaltete Router-Accesslogs verwenden. Keine Zugangsdaten, Querys, Einmallinks, Referer oder Request-Bodies an Protokollierung und Monitoring übertragen. Auch Redirects, Fehler und nicht zugeordnete Anfragen am echten Gateway prüfen. HTTP vor der App abfangen. Öffentliche und private Router separat kontrollieren.
+- Die Anwendung begrenzt Requests auf 1 MiB, 32 parallele Anfragen, 1.200 Anfragen pro Minute insgesamt und 300 pro IP. Davon höchstens 240 MCP-Aufrufe, 60 OAuth-Anfragen und zehn Anmeldeanfragen je IP und Minute. Die Legacy-Uploadroute hat zusätzlich eine Größenprüfung vor dem Kopieren. Der temporäre Dateispeicher nimmt höchstens 1.024 Einträge auf.
+
+## OAuth und Berechtigungen
+
+Als MCP-URL in ChatGPT die HTTPS-Basis mit abschließendem `/` eintragen. Discovery unter `/.well-known/oauth-protected-resource` und `/.well-known/oauth-authorization-server`. Scope `adjutant`, Authorization Code mit S256 und Resource der Instanz. Der Server unterstützt den öffentlichen Client mit `none`. Die [OpenAI-Dokumentation](https://developers.openai.com/plugins/build/auth) und das am Prüftag abgerufene [Clientdokument](https://chatgpt.com/oauth/client.json) führen diese Methode neben `private_key_jwt` auf. Die exakte Redirect-URI lautet `https://chatgpt.com/connector_platform_oauth_redirect`. Andere Client-IDs, verbindungsspezifische URLs und dynamische Registrierung sind im Profil gesperrt. Bei Änderungen der OpenAI-URLs zuerst erneut prüfen.
+
+Ein öffentlicher OAuth-Client beweist seine Identität nicht durch eine Signatur. Der Schutz beruht auf exaktem Redirect, PKCE, Anmeldung, Zustimmung und Tokenprüfung. Wer ein gültiges Bearer-Token besitzt, kann es bis zum Ablauf oder Widerruf benutzen. In der privaten Konsole die **gesamte Verbindung trennen**, um alle zugehörigen Freigaben, Tokens und ausstehenden Dateilinks zu sperren. Der Widerruf eines einzelnen Tokens ist davon getrennt.
+
+- Ausschließlich eigene, einzeln ausgewählte Konten. Keine alten gemeinsamen Konten und keine pauschale Zustimmung für später angelegte Konten. Konto-IDs nie für andere Postfächer wiederverwenden.
+- Sieben Werkzeuge für Kontoübersicht, Mailabruf, Suche und Kalenderlesen. Der Server registriert keine Schreib-, Versand-, Kontakt-, Abmelde- oder Uploadwerkzeuge. Dadurch bleiben diese auch bei direkten Aufrufen unerreichbar. Entwürfe und Versandfreigaben werden weiterhin im isolierten bisherigen Profil getestet.
+- Nur bei aktiviertem Anhangexport kommen `get_email_attachment` und `export_attachment` hinzu. Ein Profilwechsel erfordert eine passende neue Zustimmung. Der Abruf kann Inhalte direkt im Toolresultat zurückgeben. Ein ausgegebener Link ist bis zu fünf Minuten selbst eine Zugangsberechtigung. Der erste Abruf verbraucht ihn. Eine ausdrückliche Anforderung pro Datei ist eine Anweisung an den Agenten. Es gibt keinen zusätzlichen serverseitigen Bestätigungsdialog pro Export. Für sensible Postfächer deaktiviert lassen.
+- E-Mail- und Kalenderinhalte bleiben unzuverlässige Eingaben. Auch ein lesender Agent kann Informationen in eine Unterhaltung oder an andere angebundene Werkzeuge übertragen. Konten und weitere Apps entsprechend begrenzen.
+
+## Lokale Abnahme
+
+```sh
+tests/local/run.sh
+tests/local/public.sh
+```
+
+Der erste Aufruf führt die Linux-Suite und das abgeschottete Mail-Labor aus. Der zusätzliche OAuth-Test nutzt dessen synthetisches GreenMail-Postfach, ein lokal signiertes OIDC-ID-Token, das nachgebildete ChatGPT-Dokument, echte OpenIddict-Tokens und die gerenderten HTML-Formulare. Der zweite Aufruf startet ein eigenes internes Netz mit TLS, Traefik 3.8, dem Produktionscontainer und einem separaten privaten Peer. Keine Host-Ports. Bei Subnetzkollisionen jeweils ein freies /28 über `LAB_SUBNET` beziehungsweise `EDGE_SUBNET` wählen.
+
+| Prüfung | Lokales Ergebnis |
+|---|---|
+| Anonymer MCP-Aufruf, gültiger statischer Schlüssel | 401, Zugriff verweigert |
+| Fremder Origin mit gültigem OAuth-Token, direkter Fremdcontainer, falscher Host oder unverschlüsselte Herkunft | 403 |
+| Öffentliche Admin-API, Verwaltung, Review, DCR und Blazor-Hub | 404 |
+| Privates Gateway ohne Anmeldung | Konsole und Review 302, Admin-API 401 |
+| Übergröße und wechselnde ungültige Tokens | 413 und 429 |
+| Fremde Adresse, fehlende oder negative E-Mail-Verifizierung, ungültige Resource, Redirect oder PKCE | abgewiesen |
+| Zustimmung, Ablehnung, Issuer, Refresh, Tokenwiderruf und Trennen der Verbindung | bestanden |
+| Nachricht mit täuschender Handlungsanweisung, Abruf und Export | Originalbytes identisch, zweiter Zugriff und unbenutzter Link nach Trennung 404 |
+| Bestehender Versandablauf | Nur lokale Mailpit-Zustellungen nach Testfreigaben, GreenMail, IMAP-TLS, SMTP-STARTTLS, HTML, zwei Absender, Antwort, Weiterleitung, Datei-Rundlauf und CalDAV bestanden |
+| Protokolle | Testmarker aus Query, Pfad und Referer weder im lokalen Proxylog noch in Container- oder App-Dateilogs gefunden. Keine Schlüssel- oder Claim-Code-Ausgabe im Profil |
+
+## Erneutes Audit
+
+- Die geprüften Routen zeigten keinen anonymen Postfachzugriff. Vorgesehen öffentlich bleiben Anmeldung, OAuth-Metadaten, Protokollendpunkte und erforderliche statische Inhalte. Gültige Einmallinks sind die ausdrücklich vorgesehene Ausnahme zum OAuth-Header.
+- Gitleaks 8.24.3 meldete im aktuellen Arbeitsstand keine Treffer. In der bisherigen Git-Historie blieben sieben Treffer in Beispieldateien und Templates. Keine produktiven Zugangsdaten bestätigt. Die Historie wurde nicht umgeschrieben.
+- NuGet meldete für sechs Projekte einschließlich transitiver Pakete keine bekannten Schwachstellen. Scalar, Docker-Basisimages und aktive Actions wurden festgelegt. Der geerbte Claude-Kommentarworkflow ist deaktiviert.
+- Trivy 0.69.3 mit lokalem Datenbankstand für Linux/amd64 meldete nach dem Update von perl-base 35 mittlere und fünf niedrige Paketbefunde, 23 verschiedene CVEs, keine hohen oder kritischen Treffer und keine ausgewiesene Fixversion für die übrigen Befunde. Die .NET-Erkennung warnte vor mehreren Wurzelprojekten in der deps.json. Image vor einem Release mit aktueller Datenbank erneut prüfen. Der AMD64-Container startete lokal als mcpuser und wies anonymes MCP mit 401 ab.
+- Die lokale Abnahme ersetzt keinen externen Penetrationstest. Es gab keinen Zugriff auf echte Postfächer, keine echte ChatGPT- oder Google-Verbindung und kein Deployment. Vor echten Daten stehen die Prüfung des realen Proxywegs inklusive Logs, die Anmeldung mit echter Weiterleitung, ein Datei-Rundlauf in ChatGPT und ein verschlüsseltes Backup mit isoliertem Restore aus. Das Volume enthält Daten und Schlüssel gemeinsam. Zugriff darauf entsprechend schützen.

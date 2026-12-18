@@ -43,8 +43,9 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
     /// Start with no appsettings.json in the data directory at all, as a first run of a new
     /// container does; <paramref name="appSettings"/> is ignored.
     /// </param>
-    public AdjutantApp(object? appSettings = null, bool freshInstall = false)
+    public AdjutantApp(object? appSettings = null, bool freshInstall = false, bool production = false)
     {
+        _production = production;
         DataDirectory = Path.Combine(Path.GetTempPath(), "adjutant-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(DataDirectory);
         if (!freshInstall)
@@ -54,8 +55,10 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
         Environment.SetEnvironmentVariable(ConfigurationPaths.ConfigEnvVariable, DataDirectory);
     }
 
+    private readonly bool _production;
     public string DataDirectory { get; }
 
+    public LocalGoogle Google { get; } = new();
     public FakeMetadataHost MetadataHost { get; } = new();
 
     /// <summary>An owner allow-list and a configured Google provider (never contacted), so OAuth is offered.</summary>
@@ -82,9 +85,11 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment("Development");
+        builder.UseEnvironment(_production ? "Production" : "Development");
         builder.ConfigureTestServices(services =>
         {
+            if (_production)
+                services.Configure<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>("google", Google.Configure);
             services.AddHttpClient(ClientMetadataDocuments.HttpClientName)
                 .ConfigurePrimaryHttpMessageHandler(() => MetadataHost);
             services.AddSingleton<Microsoft.AspNetCore.Hosting.IStartupFilter, TestSignInStartupFilter>();
@@ -129,6 +134,17 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
     {
         public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
         {
+            app.Use(async (http, nextHandler) =>
+            {
+                if (http.Request.Host.Host == "mail.example.test")
+                    http.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.1");
+                await nextHandler(http);
+            });
+            if (app.ApplicationServices.GetService<PublicProfile>() is not null)
+            {
+                next(app);
+                return;
+            }
             app.Map(TestSignInPath, signIn => signIn.Run(async context =>
             {
                 var email = context.Request.Query["email"].ToString();
@@ -220,7 +236,7 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
             Assert.AreEqual(HttpStatusCode.Redirect, response.StatusCode,
                 $"expected a redirect from {response.RequestMessage?.RequestUri}, got: {response.Content.ReadAsStringAsync().Result}");
             var location = response.Headers.Location!;
-            return location.IsAbsoluteUri ? location : new Uri(new Uri(Origin), location);
+            return location.IsAbsoluteUri ? location : new Uri(response.RequestMessage!.RequestUri!, location);
         }
 
         [GeneratedRegex("""<input type="hidden" name="([^"]*)" value="([^"]*)"\s*/?>""")]

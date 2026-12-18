@@ -25,7 +25,7 @@ On first start with no key configured, the server generates one and logs it at `
 ====================================================================
 No MCP API key was configured, so one has been generated for you.
 Copy it now - it is hashed at rest and will never be shown again.
-    MCP API key: cmcp_TwkWmK4OT1jKPy79xIx_LTYuU4UPUzlsXUo6ywA9kIA
+    MCP API key: <MCP_API_KEY>
     Key id:      k_RpvfwHMWyRk
 ====================================================================
 ```

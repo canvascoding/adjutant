@@ -43,6 +43,18 @@ public class InMemoryAttachmentStoreTests
     }
 
     [TestMethod]
+    public void Empty_files_also_consume_slots()
+    {
+        var store = CreateStore();
+        var first = store.Put("empty", null, [])!;
+        for (var i = 1; i < 1024; ++i)
+            Assert.IsNotNull(store.Put("empty", null, []));
+        Assert.AreEqual(AttachmentPutResult.CacheFull, store.TryPut("empty", null, [], out _));
+        Assert.IsTrue(store.TryDelete(first.Id));
+        Assert.IsNotNull(store.Put("empty", null, []));
+    }
+
+    [TestMethod]
     public void Put_RejectsOversizedFile()
     {
         var store = CreateStore(new AttachmentStoreOptions { MaxBytesPerAttachment = 100 });

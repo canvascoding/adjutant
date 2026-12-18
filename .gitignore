@@ -500,3 +500,15 @@ $RECYCLE.BIN/
 # Editor/backup files
 *.bak
 .claude/plans/
+
+# Local secrets and runtime state
+**/.env
+**/.env.*
+**/*.pem
+**/*.pfx
+**/*.key
+**/*.p12
+**/data/
+**/oauth-keys/
+**/identity.db*
+**/appsettings.local.json

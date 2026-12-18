@@ -1,4 +1,5 @@
 using System.Net;
+using Adjutant.HttpServer.Security;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -115,7 +116,14 @@ internal sealed partial class ClientMetadataDocuments(
             return "The metadata document has no client_name.";
         if (document.ClientSecret is not null || document.ClientSecretExpiresAt is not null)
             return "A metadata document must not contain a client secret.";
-        if (document.TokenEndpointAuthMethod is not (null or "none"))
+        var chatGpt = clientId == PublicProfile.Client;
+        if (chatGpt && document.RedirectUris is not [PublicProfile.Redirect])
+            return "Unexpected ChatGPT redirect URI.";
+        if (document.TokenEndpointAuthMethodsSupported is { } methods && !methods.Contains("none"))
+            return "Public client authentication is not supported.";
+        if (document.TokenEndpointAuthMethod is not (null or "none") &&
+            !(chatGpt && document.TokenEndpointAuthMethod == "private_key_jwt" &&
+              document.TokenEndpointAuthMethodsSupported?.Contains("none") == true))
             return $"Token endpoint authentication '{document.TokenEndpointAuthMethod}' isn't supported; only public clients (none) are.";
         if (document.GrantTypes is { } grants && !grants.Contains("authorization_code"))
             return "The client must use the authorization_code grant.";
@@ -221,6 +229,7 @@ internal sealed class ClientMetadataDocument
     [JsonPropertyName("redirect_uris")] public List<string?>? RedirectUris { get; set; }
     [JsonPropertyName("grant_types")] public List<string>? GrantTypes { get; set; }
     [JsonPropertyName("response_types")] public List<string>? ResponseTypes { get; set; }
+    [JsonPropertyName("token_endpoint_auth_methods_supported")] public List<string>? TokenEndpointAuthMethodsSupported { get; set; }
     [JsonPropertyName("token_endpoint_auth_method")] public string? TokenEndpointAuthMethod { get; set; }
     [JsonPropertyName("client_secret")] public string? ClientSecret { get; set; }
     [JsonPropertyName("client_secret_expires_at")] public long? ClientSecretExpiresAt { get; set; }

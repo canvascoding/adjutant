@@ -22,6 +22,19 @@ public class AttachmentLinkTests
     private const string OtherOwner = "other@example.com";
 
     [TestMethod]
+    public async Task Upload_size_checked_before_copy()
+    {
+        await using var app = OwnersApp();
+        var (key, _) = Keys(app);
+        using var http = Authorized(app, key);
+        using var body = new MultipartFormDataContent
+        {
+            { new ByteArrayContent(new byte[10 * 1024 * 1024 + 1]), "file", "large.bin" }
+        };
+        Assert.AreEqual(413, (int)(await http.PostAsync("/attachments", body)).StatusCode);
+    }
+
+    [TestMethod]
     public async Task An_upload_link_stores_the_file_as_its_creator_and_works_once()
     {
         await using var app = OwnersApp();

@@ -163,16 +163,24 @@ public static class AttachmentEndpoints
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
+        var max = request.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<AttachmentStoreOptions>>().Value.MaxBytesPerAttachment;
+        var limit = (long)max + 64 * 1024;
+        if (request.ContentLength > limit) return Results.StatusCode(413);
+        if (request.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+            size.MaxRequestBodySize = Math.Min(size.MaxRequestBodySize ?? limit, limit);
         IFormCollection form;
         try
         {
             form = await request.ReadFormAsync(cancellationToken);
         }
-        catch (Exception ex)
+        catch (BadHttpRequestException ex) when (ex.StatusCode == 413)
+        {
+            return Results.StatusCode(413);
+        }
+        catch (Exception)
         {
             return Results.Problem(
                 title: "Invalid multipart body",
-                detail: ex.Message,
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
@@ -186,7 +194,7 @@ public static class AttachmentEndpoints
 
         var file = form.Files[0];
 
-        // Read into memory; per-attachment cap is enforced by the store.
+        if (file.Length > max) return Results.StatusCode(413);
         using var ms = new MemoryStream();
         await file.CopyToAsync(ms, cancellationToken);
         var bytes = ms.ToArray();

@@ -1,0 +1,31 @@
+tls:
+  certificates:
+    - certFile: /tls/cert.pem
+      keyFile: /tls/key.pem
+http:
+  routers:
+    mail:
+      rule: Host(`mail.test`)
+      tls: {}
+      service: mail
+      observability:
+        accessLogs: false
+      middlewares: [concurrent, budget, body]
+  middlewares:
+    concurrent:
+      inFlightReq:
+        amount: 32
+    budget:
+      rateLimit:
+        average: 300
+        period: 1m
+        burst: 300
+    body:
+      buffering:
+        maxRequestBodyBytes: 1048576
+        memRequestBodyBytes: 65536
+  services:
+    mail:
+      loadBalancer:
+        servers:
+          - url: http://server:8080

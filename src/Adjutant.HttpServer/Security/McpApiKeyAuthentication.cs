@@ -63,6 +63,8 @@ public sealed class McpApiKeyHandler : AuthenticationHandler<AuthenticationSchem
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
+        if (Context.RequestServices.GetService<PublicProfile>() is not null)
+            return Task.FromResult(AuthenticateResult.NoResult());
         var presented = ExtractKey(Request);
 
         // No credential at all is not a failure — it lets the policy issue a clean challenge
@@ -128,7 +130,7 @@ public sealed class McpApiKeyHandler : AuthenticationHandler<AuthenticationSchem
 
         await Response.WriteAsJsonAsync(new
         {
-            error = oauth
+            error = Context.RequestServices.GetService<PublicProfile>() is not null ? "OAuth authorization required." : oauth
                 ? "Unauthorized. Sign in with OAuth, or provide an MCP API key via 'Authorization: Bearer <key>' " +
                   $"or the '{ApiKeyHeader}' header."
                 : "Unauthorized. Provide an MCP API key via 'Authorization: Bearer <key>' " +

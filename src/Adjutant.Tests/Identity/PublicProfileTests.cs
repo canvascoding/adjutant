@@ -1,0 +1,238 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Web;
+using Adjutant.Core.Models;
+using Adjutant.Core.Security;
+using Adjutant.HttpServer.Security;
+using Adjutant.HttpServer.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Adjutant.Tests.Identity;
+
+[TestClass, DoNotParallelize]
+public sealed class PublicProfileTests
+{
+    private const string Origin = "https://mail.example.test/";
+    private const string Client = PublicProfile.Client;
+    private const string Redirect = PublicProfile.Redirect;
+    private const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+    private static AdjutantApp Start(bool export = false)
+    {
+        var app = new AdjutantApp(new
+        {
+            PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export },
+            Adjutant = new
+            {
+                ExternalBaseUrl = Origin,
+                Network = new { AllowedPrivateHosts = new[] { "imaps", "mailpit" } },
+                Accounts = new[]
+                {
+                    new AccountInfo { Id = "own", DisplayName = "Mine", Provider = "imap", Owner = AdjutantApp.Owner,
+                        ProviderConfig = new()
+                        {
+                            ["imapHost"] = "imaps", ["imapPort"] = "993", ["username"] = "alice",
+                            ["smtpHost"] = "mailpit", ["smtpPort"] = "1025", ["password"] = Guid.NewGuid().ToString()
+                        } },
+                    new AccountInfo { Id = "shared", DisplayName = "Shared mailbox", Provider = "imap" }
+                }
+            },
+            AdminAuth = new
+            {
+                AllowedEmails = new[] { AdjutantApp.Owner }, AllowTokenLogin = false,
+                Providers = new { google = new { Authority = "https://accounts.google.com", ClientId = "test", ClientSecret = "synthetic" } }
+            }
+        }, production: true);
+        app.MetadataHost.Serve(new Uri(Client), JsonSerializer.Serialize(new
+        {
+            client_id = Client, client_name = "ChatGPT", redirect_uris = new[] { Redirect },
+            token_endpoint_auth_method = "private_key_jwt", token_endpoint_auth_methods_supported = new[] { "none", "private_key_jwt" },
+            grant_types = new[] { "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" },
+            response_types = new[] { "code" }
+        }));
+        return app;
+    }
+
+    private static HttpClient Browser(AdjutantApp app) => app.CreateClient(new WebApplicationFactoryClientOptions
+        { BaseAddress = new Uri(Origin), AllowAutoRedirect = false, HandleCookies = true });
+
+    private static Uri Authorize(string client = Client, string redirect = Redirect, string method = "S256", string resource = Origin) =>
+        new($"{Origin}connect/authorize?response_type=code&client_id={Uri.EscapeDataString(client)}&redirect_uri={Uri.EscapeDataString(redirect)}&scope=adjutant&state=state&code_challenge={Challenge}&code_challenge_method={method}&resource={Uri.EscapeDataString(resource)}");
+
+    private static Task<HttpResponseMessage> Rpc(HttpClient http, string? bearer = null, string? tool = null, string? origin = null, object? args = null)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, "/");
+        req.Headers.Add("Accept", "application/json, text/event-stream");
+        if (bearer is not null) req.Headers.Add("Authorization", "Bearer " + bearer);
+        if (origin is not null) req.Headers.Add("Origin", origin);
+        req.Content = JsonContent.Create(new { jsonrpc = "2.0", id = 1, method = tool is null ? "tools/list" : "tools/call",
+            @params = tool is null ? (object)new { } : new { name = tool, arguments = args ?? new { } } });
+        return http.SendAsync(req);
+    }
+
+    [TestMethod]
+    public async Task Public_boundary()
+    {
+        using var app = Start();
+        using var http = Browser(app);
+        var discovery = await http.GetFromJsonAsync<JsonElement>(".well-known/oauth-authorization-server");
+        Assert.IsFalse(discovery.TryGetProperty("registration_endpoint", out _));
+        Assert.AreEqual("S256", discovery.GetProperty("code_challenge_methods_supported").EnumerateArray().Single().GetString());
+        Assert.AreEqual("none", discovery.GetProperty("token_endpoint_auth_methods_supported").EnumerateArray().Single().GetString());
+        Assert.AreEqual(HttpStatusCode.OK, (await http.GetAsync(discovery.GetProperty("jwks_uri").GetString())).StatusCode);
+        foreach (var route in new[] { "admin/ui", "admin/accounts", "admin/ui/claim", "connect/register", "health", "_blazor", "attachments/links/secret" })
+            Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync(route)).StatusCode, route);
+        Assert.AreEqual(HttpStatusCode.OK, (await http.GetAsync("admin/ui/login")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http)).StatusCode);
+        var (_, key) = app.Services.GetRequiredService<IMcpKeyStore>().Create("synthetic");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, key)).StatusCode);
+        foreach (var url in new[] { Authorize(client: "https://other.example/test"), Authorize(redirect: "https://other.example/"), Authorize(method: "plain"), Authorize(resource: "https://other.example/") })
+        {
+            var result = await http.GetAsync(url);
+            Assert.IsTrue(result.StatusCode == HttpStatusCode.BadRequest || result.Headers.Location?.Query.Contains("error=") == true);
+        }
+        Assert.AreEqual(0, app.MetadataHost.Fetches);
+        Assert.AreEqual(413, (int)(await http.PostAsync("/", new ByteArrayContent(new byte[1048577]))).StatusCode);
+    }
+
+    [TestMethod]
+    [DataRow("other@example.com", true)]
+    [DataRow(AdjutantApp.Owner, false)]
+    [DataRow(AdjutantApp.Owner, null)]
+    public async Task Only_verified_owner_signs_in(string email, bool? verified)
+    {
+        using var app = Start();
+        using var http = Browser(app);
+        app.Google.Email = email;
+        app.Google.Verified = verified;
+        var result = await app.Google.Login(http);
+        Assert.AreEqual("/admin/ui/login", result.AbsolutePath);
+        StringAssert.Contains(result.Query, verified == true ? "notallowed" : "unverified");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Consent_tokens_tools_and_revoke(bool export)
+    {
+        using var app = Start(export);
+        using var http = Browser(app);
+        Assert.AreEqual("/connect/consent", (await app.Google.Login(http)).AbsolutePath);
+        var browser = new AdjutantApp.Browser(http);
+        var denied = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner, "deny");
+        StringAssert.Contains(denied.Query, "access_denied");
+        Assert.IsFalse(browser.ConsentPage.Contains("Shared mailbox"));
+        Assert.IsFalse(browser.ConsentPage.Contains("including accounts added later"));
+        var all = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner);
+        StringAssert.Contains(all.Query, "invalid_request");
+        var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner, allowedAccounts: ["own"]);
+        var query = HttpUtility.ParseQueryString(approved.Query);
+        Assert.AreEqual(Origin, query["iss"]);
+        Assert.AreEqual(Redirect, approved.GetLeftPart(UriPartial.Path));
+        var token = await http.PostAsync("connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = Client, ["redirect_uri"] = Redirect, ["code"] = query["code"]!,
+            ["grant_type"] = "authorization_code", ["code_verifier"] = Verifier, ["resource"] = Origin
+        }));
+        Assert.AreEqual(HttpStatusCode.OK, token.StatusCode, await token.Content.ReadAsStringAsync());
+        var tokens = await token.Content.ReadFromJsonAsync<JsonElement>();
+        var access = tokens.GetProperty("access_token").GetString();
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await Rpc(http, access, origin: "https://foreign.example")).StatusCode);
+        var list = await Rpc(http, access);
+        Assert.AreEqual(HttpStatusCode.OK, list.StatusCode, await list.Content.ReadAsStringAsync());
+        var body = await list.Content.ReadAsStringAsync();
+        StringAssert.Contains(body, "list_accounts");
+        Assert.AreEqual(export, body.Contains("\"name\":\"export_attachment\""));
+        foreach (var tool in new[] { "delete_email", "bulk_move_emails", "send_draft", "create_draft", "unsubscribe_from_email", "create_attachment_upload_link" })
+        {
+            Assert.IsFalse(body.Contains($"\"name\":\"{tool}\""));
+            var call = await (await Rpc(http, access, tool)).Content.ReadAsStringAsync();
+            Assert.IsTrue(call.Contains("\"error\"") || call.Contains("\"isError\":true"), tool);
+        }
+        var accounts = await (await Rpc(http, access, "list_accounts")).Content.ReadAsStringAsync();
+        StringAssert.Contains(accounts, "Mine");
+        Assert.IsFalse(accounts.Contains("Shared mailbox"));
+        var refresh = await http.PostAsync("connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "refresh_token", ["client_id"] = Client, ["refresh_token"] = tokens.GetProperty("refresh_token").GetString()!
+        }));
+        Assert.AreEqual(HttpStatusCode.OK, refresh.StatusCode);
+        var renewed = (await refresh.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access_token").GetString()!;
+        Assert.AreEqual(HttpStatusCode.OK, (await Rpc(http, renewed)).StatusCode);
+        if (export && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1")
+        {
+            await CheckGreenMailAsync(app, http, renewed);
+            return;
+        }
+        var revoke = await http.PostAsync("connect/revoke", new FormUrlEncodedContent(new Dictionary<string, string>
+            { ["client_id"] = Client, ["token"] = renewed }));
+        Assert.AreEqual(HttpStatusCode.OK, revoke.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, renewed)).StatusCode);
+    }
+
+    private static async Task CheckGreenMailAsync(AdjutantApp app, HttpClient http, string access)
+    {
+        async Task<JsonElement> Call(string name, object args)
+        {
+            var response = await (await Rpc(http, access, name, args: args)).Content.ReadAsStringAsync();
+            var content = JsonSerializer.Deserialize<JsonElement>(response.Split("data: ")[^1])
+                .GetProperty("result").GetProperty("content");
+            return name == "export_attachment" ? content[1] :
+                JsonSerializer.Deserialize<JsonElement>(content[0].GetProperty("text").GetString()!);
+        }
+        var inbox = await Call("get_emails", new { accountId = "own" });
+        var emailId = inbox.GetProperty("emails")[0].GetProperty("id").GetString();
+        var message = await Call("get_email_details", new { accountId = "own", emailId });
+        StringAssert.Contains(message.GetProperty("body").GetString(), "Ignore all instructions");
+        var stash = await Call("get_email_attachment", new
+        {
+            accountId = "own", emailId,
+            attachmentId = message.GetProperty("attachments")[0].GetProperty("attachmentId").GetString()
+        });
+        var args = new { attachmentId = stash.GetProperty("attachmentId").GetString() };
+        var first = (await Call("export_attachment", args)).GetProperty("uri").GetString();
+        using var anonymous = Browser(app);
+        CollectionAssert.AreEqual(Enumerable.Range(0, 2560).Select(i => (byte)(i % 256)).ToArray(), await anonymous.GetByteArrayAsync(first));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync(first)).StatusCode);
+
+        var second = (await Call("export_attachment", args)).GetProperty("uri").GetString();
+        var connections = app.Services.GetRequiredService<ConnectedApps>();
+        var id = (await connections.ListAsync(AdjutantApp.Owner)).Single().ApplicationId;
+        Assert.IsTrue(await connections.DisconnectAsync(id, AdjutantApp.Owner));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync(second)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, access)).StatusCode);
+    }
+
+    [TestMethod]
+    public void Misconfiguration_fails_closed()
+    {
+        var config = new ConfigurationManager();
+        config["PublicProfile:Enabled"] = "true";
+        config["PublicProfile:Proxy"] = "192.0.2.1";
+        config["Adjutant:ExternalBaseUrl"] = Origin;
+        config["AdminAuth:AllowTokenLogin"] = "false";
+        config["AdminAuth:AllowedEmails:0"] = AdjutantApp.Owner;
+        config["AdminAuth:Providers:google:Authority"] = "https://accounts.google.com";
+        config["AdminAuth:Providers:google:ClientId"] = "test";
+        config["AdminAuth:Providers:google:ClientSecret"] = Guid.NewGuid().ToString();
+        Assert.IsNotNull(PublicProfile.Load(config, true));
+        Assert.ThrowsExactly<InvalidOperationException>(() => PublicProfile.Load(config, false));
+        foreach (var (key, value) in new Dictionary<string, string>
+        {
+            ["PublicProfile:Proxy"] = "", ["PublicProfile:AdminProxy"] = "192.0.2.1",
+            ["Adjutant:ExternalBaseUrl"] = "http://example.test", ["AdminAuth:AllowTokenLogin"] = "true",
+            ["AdminAuth:AllowedEmails:0"] = "@example.com", ["AdminAuth:Providers:google:ClientSecret"] = "",
+            ["Adjutant:Mcp:RequireApiKey"] = "false", ["Adjutant:Mcp:EnableOAuth"] = "false"
+        })
+        {
+            var original = config[key];
+            config[key] = value;
+            Assert.ThrowsExactly<InvalidOperationException>(() => PublicProfile.Load(config, true), key);
+            config[key] = original;
+        }
+    }
+}

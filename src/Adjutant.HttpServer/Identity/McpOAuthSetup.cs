@@ -30,13 +30,13 @@ internal static class McpOAuthSetup
     private static readonly TimeSpan AccessTokenLifetime = TimeSpan.FromHours(1);
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(14);
 
-    public static void AddMcpOAuth(this WebApplicationBuilder builder, AuthenticationBuilder authentication, AdjutantConfiguration serverConfig)
+    public static void AddMcpOAuth(this WebApplicationBuilder builder, AuthenticationBuilder authentication, AdjutantConfiguration serverConfig, bool hardened)
     {
         var development = builder.Environment.IsDevelopment();
 
         authentication.AddPolicyScheme(BearerScheme, "MCP bearer token", scheme =>
         {
-            scheme.ForwardDefaultSelector = http => SelectScheme(
+            scheme.ForwardDefaultSelector = http => hardened ? OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme : SelectScheme(
                 http.Request.Headers.Authorization.FirstOrDefault(),
                 http.Request.Headers[McpApiKeyHandler.ApiKeyHeader].FirstOrDefault());
             scheme.ForwardChallenge = McpApiKeyHandler.SchemeName;
@@ -67,6 +67,8 @@ internal static class McpOAuthSetup
                 server.AllowAuthorizationCodeFlow()
                     .AllowRefreshTokenFlow()
                     .RequireProofKeyForCodeExchange();
+                if (hardened)
+                    server.Configure(options => options.CodeChallengeMethods.Remove("plain"));
                 server.RegisterScopes(Scopes.Email, Scopes.Profile, Scopes.OfflineAccess, McpResource.Scope);
 
                 // The resource can come from the request, so it can't be registered up front;
@@ -118,7 +120,7 @@ internal static class McpOAuthSetup
     public static void MapMcpOAuth(this WebApplication app)
     {
         app.MapAuthorizationEndpoint();
-        app.MapDynamicClientRegistration();
+        if (app.Services.GetService<PublicProfile>() is null) app.MapDynamicClientRegistration();
 
         // RFC 9728 protected resource metadata. Served here rather than by the MCP SDK's handler so the
         // document for a resource at the root is exactly this path.

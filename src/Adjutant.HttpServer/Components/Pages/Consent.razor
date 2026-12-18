@@ -64,8 +64,15 @@
 
                 <p>
                     <strong>@_client</strong> can use the accounts you choose until you disconnect it.
-                    Depending on their permissions, it can read, send, move and delete email, and
-                    create, change and delete calendar events and contacts.
+                    @if (HttpContext.RequestServices.GetService<PublicProfile>() is { } profile)
+                    {
+                        <span>Read-only mail and calendars. Attachment access and single-use export links are @(profile.Export ? "enabled" : "disabled").</span>
+                    }
+                    else
+                    {
+                        <span>Depending on their permissions, it can read, send, move and delete email, and
+                        create, change and delete calendar events and contacts.</span>
+                    }
                 </p>
 
                 <dl class="row mb-3">
@@ -103,16 +110,19 @@
                     }
                     <fieldset class="mb-3">
                         <legend class="fs-6 fw-semibold">Account access</legend>
-                        <label class="form-check">
-                            <input class="form-check-input" type="radio" name="@McpAccountSelection.ModeField"
-                                   value="@McpAccountSelection.All" required />
-                            All accounts available to you, including accounts added later
-                        </label>
+                        @if (!Hardened)
+                        {
+                            <label class="form-check">
+                                <input class="form-check-input" type="radio" name="@McpAccountSelection.ModeField"
+                                       value="@McpAccountSelection.All" required />
+                                All accounts available to you, including accounts added later
+                            </label>
+                        }
                         @if (_accounts.Count > 0)
                         {
                             <label class="form-check">
                                 <input class="form-check-input" type="radio" name="@McpAccountSelection.ModeField"
-                                       value="@McpAccountSelection.Selected" />
+                                       value="@McpAccountSelection.Selected" checked="@Hardened" required />
                                 Selected accounts
                             </label>
                             <div class="ms-4">
@@ -146,6 +156,7 @@
 @code {
     [CascadingParameter] public HttpContext HttpContext { get; set; } = default!;
 
+    private bool Hardened => HttpContext.RequestServices.GetService<Adjutant.HttpServer.Security.PublicProfile>() is not null;
     private string? _client;
     private string? _publisher;
     private string? _signedInAs;
@@ -192,7 +203,7 @@
         _loopback = redirect.IsLoopback;
         if (_canApprove)
             _accounts = (await McpAccountSelection.ListAsync(AccountRegistry, AdminSessionPolicy.GetOwner(user),
-                    AdminUsers.IsInstanceAdmin(AdminSessionPolicy.GetOwner(user))))
+                    !Hardened && AdminUsers.IsInstanceAdmin(AdminSessionPolicy.GetOwner(user))))
                 .OrderBy(a => a.DisplayName).ToList();
     }
 }

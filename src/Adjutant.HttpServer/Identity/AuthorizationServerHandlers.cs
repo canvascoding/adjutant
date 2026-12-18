@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore;
+using Adjutant.HttpServer.Security;
+using OpenIddict.Abstractions;
 using OpenIddict.Server;
 using OpenIddict.Validation;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -9,7 +11,7 @@ namespace Adjutant.HttpServer.Identity;
 /// Before OpenIddict looks up the client, a URL client_id is resolved through its metadata document,
 /// so the built-in client, redirect URI and PKCE checks then run against what the document says.
 /// </summary>
-internal sealed class ResolveClientMetadataDocument(ClientMetadataDocuments documents)
+internal sealed class ResolveClientMetadataDocument(ClientMetadataDocuments documents, PublicProfile? profile = null)
     : IOpenIddictServerHandler<OpenIddictServerEvents.ProcessAuthenticationContext>
 {
     public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
@@ -21,6 +23,21 @@ internal sealed class ResolveClientMetadataDocument(ClientMetadataDocuments docu
 
     public async ValueTask HandleAsync(OpenIddictServerEvents.ProcessAuthenticationContext context)
     {
+        if (profile is not null)
+        {
+            var request = context.Request;
+            var canonical = profile.Origin.AbsoluteUri;
+            if (context.ClientId != PublicProfile.Client ||
+                (context.EndpointType == OpenIddictServerEndpointType.Authorization &&
+                    (request.RedirectUri != PublicProfile.Redirect || request.CodeChallengeMethod != "S256" ||
+                     request.GetResources().Length != 1)) ||
+                (request.RedirectUri is not null && request.RedirectUri != PublicProfile.Redirect) ||
+                request.GetResources().Any(r => !McpResource.IsThisResource(r, canonical)))
+            {
+                context.Reject(Errors.InvalidRequest, "Invalid client, redirect, resource or PKCE.");
+                return;
+            }
+        }
         if (!ClientMetadataDocuments.IsMetadataDocumentClientId(context.ClientId))
             return;
 
@@ -35,7 +52,7 @@ internal sealed class ResolveClientMetadataDocument(ClientMetadataDocuments docu
 /// Discovery: says that URL client_ids (metadata documents) are accepted, and where dynamic client
 /// registration is, neither of which OpenIddict has built in.
 /// </summary>
-internal sealed class AttachClientRegistrationMetadata
+internal sealed class AttachClientRegistrationMetadata(PublicProfile? profile = null)
     : IOpenIddictServerHandler<OpenIddictServerEvents.HandleConfigurationRequestContext>
 {
     public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
@@ -48,7 +65,14 @@ internal sealed class AttachClientRegistrationMetadata
     public ValueTask HandleAsync(OpenIddictServerEvents.HandleConfigurationRequestContext context)
     {
         context.Metadata["client_id_metadata_document_supported"] = true;
-        if (context.Issuer is { } issuer)
+        if (profile is not null)
+        {
+            context.TokenEndpointAuthenticationMethods.Clear();
+            context.TokenEndpointAuthenticationMethods.Add("none");
+            context.RevocationEndpointAuthenticationMethods.Clear();
+            context.RevocationEndpointAuthenticationMethods.Add("none");
+        }
+        else if (context.Issuer is { } issuer)
             context.Metadata["registration_endpoint"] = new Uri(issuer, DynamicClientRegistration.Path.TrimStart('/')).AbsoluteUri;
         return ValueTask.CompletedTask;
     }

@@ -48,3 +48,14 @@ if compose logs app | grep -F 'lab-secret-marker' >/dev/null; then
   echo 'Signed URL leaked into server logs' >&2
   exit 1
 fi
+# Reuse the synthetic inbox with a signed test identity and real OpenIddict tokens.
+# Dependencies are cached by the suite above. This container only joins the lab.
+if [[ ${1:-} != --e2e-only || ${GREENMAIL_OAUTH:-0} == 1 ]]; then
+  git ls-files -co --exclude-standard -z -- src Directory.Build.props adjutant.slnx |
+    tar -cf - --null -T - |
+    docker run --rm -i --network "emailmcp-lab-$$_default" \
+      -v emailmcp-test-nuget:/root/.nuget/packages -w /tmp/source \
+      -v "$LAB_DIR/tls/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem -e EMAILMCP_GREENMAIL=1 \
+      mcr.microsoft.com/dotnet/sdk:10.0 sh -ec 'tar xf - && dotnet test src/Adjutant.Tests -c Release -p:NuGetAudit=false --filter FullyQualifiedName~PublicProfileTests.Consent'
+  echo 'PASS public OAuth, GreenMail, original file, replay and disconnect'
+fi

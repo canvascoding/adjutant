@@ -19,3 +19,15 @@
 **/.gitignore
 **/.dockerignore
 **/docker-compose*.yml
+
+# Local secrets and runtime state
+**/.env
+**/.env.*
+**/*.pem
+**/*.pfx
+**/*.key
+**/*.p12
+**/data/
+**/oauth-keys/
+**/identity.db*
+**/appsettings.local.json
