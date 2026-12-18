@@ -22,14 +22,25 @@ services:
       disable: true
     volumes:
       - ${LAB_DIR:?}/tls:/tls:ro
+  files:
+    image: python:3.13-alpine
+    command: python /tests/files.py
+    networks:
+      default:
+        aliases: [files.test]
+    volumes:
+      - ./tests/local:/tests:ro
+      - ${LAB_DIR:?}/tls:/tls:ro
   app:
     build: .
     environment:
+      ASPNETCORE_ENVIRONMENT: Testing
       ADJUTANT_ADMIN_TOKEN: ${LAB_ADMIN:?}
       ADJUTANT_MCP_KEY: ${LAB_KEY:?}
       SSL_CERT_FILE: /cert.pem
     volumes:
       - ${LAB_DIR:?}/tls/cert.pem:/cert.pem:ro
+      - ${LAB_DIR:?}/tls:/tls:ro
       - ${LAB_DIR:?}/appsettings.json:/app/data/appsettings.json:ro
   check:
     image: python:3.13-alpine

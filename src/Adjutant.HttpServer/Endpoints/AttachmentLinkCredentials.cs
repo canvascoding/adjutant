@@ -26,10 +26,11 @@ internal static class AttachmentLinkCredentials
                 services.GetRequiredService<IAdminUserStore>()))
             return false;
 
-        var key = services.GetRequiredService<IMcpKeyStore>().List()
-            .FirstOrDefault(k => string.Equals(k.Id, credentialId, StringComparison.Ordinal));
+        var key = services.GetRequiredService<IMcpKeyStore>().FindForRevalidation(credentialId);
         if (key is not null)
-            return key.IsUsable((services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
+            return string.Equals(key.Owner, caller.UserId, StringComparison.OrdinalIgnoreCase) &&
+                key.OrganizationId == caller.OrganizationId &&
+                key.IsUsable((services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow());
 
         // Not an API key, so an OAuth approval (authorization) ID.
         var authorizations = services.GetService<IOpenIddictAuthorizationManager>();

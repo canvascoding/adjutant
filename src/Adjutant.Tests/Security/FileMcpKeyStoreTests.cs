@@ -267,6 +267,16 @@ public class FileMcpKeyStoreTests
     }
 
     [TestMethod]
+    public void LinkRevalidationIncludesOnlyConfiguredBootstrapKeyWithoutListingIt()
+    {
+        var store = CreateStore("test-only");
+        var key = store.Validate("test-only")!;
+        Assert.AreEqual(key, store.FindForRevalidation(key.Id));
+        Assert.IsEmpty(store.List());
+        Assert.IsNull(CreateStore("").FindForRevalidation(key.Id));
+    }
+
+    [TestMethod]
     public void BootstrapSecret_Authenticates()
     {
         var store = CreateStore(bootstrapSecret: "from-the-environment");

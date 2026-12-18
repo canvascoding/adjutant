@@ -124,6 +124,14 @@ public sealed class FileMcpKeyStore : IMcpKeyStore
         }
     }
 
+    public McpApiKey? FindForRevalidation(string id)
+    {
+        if (id == BootstrapKey.Id)
+            return _bootstrapHash is null ? null : _bootstrapKey;
+        lock (_gate)
+            return _keys.FirstOrDefault(key => key.Id == id);
+    }
+
     public IReadOnlyList<McpApiKey> List()
     {
         lock (_gate)

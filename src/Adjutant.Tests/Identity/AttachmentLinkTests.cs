@@ -202,6 +202,37 @@ public class AttachmentLinkTests
             (await anonymous.GetAsync(download.RootElement.GetProperty("url").GetString())).StatusCode);
     }
 
+    [TestMethod]
+    public async Task Resource_link_requires_a_trusted_origin_and_rechecks_ownership_and_revocation()
+    {
+        await using var app = OwnersApp();
+        var keys = app.Services.GetRequiredService<IMcpKeyStore>();
+        var (key, secret) = keys.Create("owner", owner: AdjutantApp.Owner);
+        var (_, otherKey) = keys.Create("other", owner: OtherOwner);
+        var id = await UploadAsync(app, secret, "private", "private.pdf");
+        await using var owner = await OpenToolClientAsync(app, secret);
+        await using var other = await OpenToolClientAsync(app, otherKey);
+        var arguments = new Dictionary<string, object?> { ["attachmentId"] = id };
+        var noOrigin = await owner.CallToolAsync("export_attachment", arguments);
+        Assert.IsTrue(noOrigin.IsError == true);
+        StringAssert.Contains(noOrigin.Content.OfType<TextContentBlock>().Single().Text, "ExternalBaseUrl");
+
+        app.UpdateSettings(new
+        {
+            Adjutant = new { ExternalBaseUrl = "https://mail.example.test" },
+            AdminAuth = new { AllowedEmails = new[] { AdjutantApp.Owner, OtherOwner } }
+        });
+        var denied = await other.CallToolAsync("export_attachment", arguments);
+        Assert.IsTrue(denied.IsError == true);
+        Assert.IsFalse(denied.Content.OfType<ResourceLinkBlock>().Any());
+        var result = await owner.CallToolAsync("export_attachment", arguments);
+        var link = result.Content.OfType<ResourceLinkBlock>().Single();
+        StringAssert.StartsWith(link.Uri, "https://mail.example.test/attachments/links/");
+        Assert.IsTrue(keys.Revoke(key.Id, AdjutantApp.Owner));
+        using var anonymous = app.CreateClient();
+        Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync(link.Uri)).StatusCode);
+    }
+
     private static AdjutantApp OwnersApp() =>
         new(AdjutantApp.DefaultSettings(allowedEmails: [AdjutantApp.Owner, OtherOwner]));
 

@@ -9,13 +9,14 @@ import os
 import re
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPCookieProcessor, urlopen
 
-APP = "http://app:8080"
+APP = "https://app:8443"
 PIT = "http://mailpit:8025/api/v1/"
 DATA = bytes(range(256)) * 10
 KEY = os.environ["LAB_KEY"]
@@ -26,7 +27,7 @@ def rpc(method, **params):
     req = Request(APP+"/", json.dumps(dict(id=1, jsonrpc="2.0", method=method, params=params)).encode(),
                   {"Content-Type": "application/json", "X-Api-Key": KEY,
                    "Accept": "application/json, text/event-stream"})
-    raw = urlopen(req, timeout=20).read().decode()
+    raw = urlopen(req, timeout=45).read().decode()
     return json.loads(raw.split("data: ")[-1])
 
 
@@ -135,10 +136,120 @@ END:VCALENDAR
     print("PASS CalDAV discovery and event read")
 
 
+def native_schema(tool):
+    assert tool["_meta"]["openai/fileParams"] == ["file"]
+    schema = tool["inputSchema"]
+    assert schema["required"] == ["file"]
+    obj = schema["properties"]["file"]
+    assert obj["type"] == "object"
+    assert set(obj["required"]) == {"download_url", "file_id"}
+    assert set(obj["properties"]) == {"download_url", "file_id", "mime_type", "file_name"}
+    assert all(field["type"] == "string" for field in obj["properties"].values())
+
+
+def download_once(stored, original):
+    response = rpc("tools/call", name="export_attachment",
+                   arguments={"attachmentId": stored["attachmentId"]})["result"]
+    assert not response.get("isError"), response
+    text, link = response["content"]
+    assert link["type"] == "resource_link" and link["name"] == stored["name"]
+    assert link["size"] == len(original) and link["mimeType"] == stored["contentType"]
+    assert link["uri"].startswith(APP+"/") and link["uri"] not in text["text"]
+    with urlopen(link["uri"], timeout=10) as data:
+        assert data.headers["Cache-Control"] == "no-store"
+        assert data.headers["Referrer-Policy"] == "no-referrer"
+        assert data.headers["X-Content-Type-Options"] == "nosniff"
+        assert data.headers["Content-Disposition"].startswith("attachment")
+        assert data.read() == original
+    denied(Request(link["uri"]), 404)
+
+
+def native_files():
+    tool = "import_chatgpt_file"
+
+    def reference(path, **metadata):
+        return dict(file_id="file_test_id", download_url=f"https://files.test/{path}?signature=lab-secret-marker",
+                    **metadata)
+
+    def rejected(file):
+        error = call(tool, error=True, file=file)
+        assert "lab-secret-marker" not in error
+        return error
+
+    for url in ["http://files.test/x", "https://files.test.bad/x", "https://files.test:4430/x",
+                "https://user@files.test/x", "https://127.0.0.1/x", "https://mailpit/x",
+                "https://169.254.169.254/latest", "file:///etc/hosts"]:
+        assert "untrusted" in rejected(dict(download_url=url, file_id="test"))
+    for name in ["../bad", "x\\bad", "evil\r\nheader", "test\u202efile", "a" * 256]:
+        assert "name" in rejected(reference("original", file_name=name))
+    rejected(dict(download_url=reference("original")["download_url"]))
+    rejected(dict(file_id="test"))
+    for path in ["empty", "expired", "redirect", "partial"]:
+        rejected(reference(path))
+    for path in ["oversize", "unbounded"]:
+        assert "size limit" in rejected(reference(path))
+    call("export_attachment", error=True, attachmentId="absent")
+    print("PASS signed URL restrictions, redaction, redirects, file names, partial and oversized bodies")
+
+    # Stall after headers to verify the deadline covers the body as well.
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        pending = [threads.submit(rejected, reference("slow")) for _ in range(4)]
+        for _ in range(50):
+            with urlopen(reference("started")["download_url"], timeout=3) as response:
+                if response.read() == b"4":
+                    break
+            time.sleep(.1)
+        else:
+            raise AssertionError("Expected four concurrent downloads")
+        assert "simultaneous" in rejected(reference("original"))
+        for task in pending:
+            assert "timed out" in task.result()
+    print("PASS download concurrency, body timeouts and slot release")
+
+    # A user-selected file above the old 1 MiB inline cap and a second file without optional metadata.
+    original = bytes(range(256)) * 5000
+    file = call(tool, file=reference("original", file_name="Prüfung 01.bin", mime_type="application/octet-stream"))
+    assert file["size"] == len(original) and file["sha256"] == hashlib.sha256(original).hexdigest().upper()
+    assert file["name"] == "Prüfung 01.bin"
+    assert not {"file_id", "download_url", "base64Content"} & file.keys()
+    fallback = call(tool, file=reference("fallback"))
+    assert fallback["name"] == "fallback.bin" and fallback["contentType"] == "application/octet-stream"
+    unnamed = call(tool, file=reference("unnamed"))
+    assert unnamed["name"] == "attachment"
+    download_once(unnamed, b"unnamed")
+    print("PASS native input contract, metadata fallback and byte-identical single-use HTTPS download")
+
+    alice = dict(accountId="alice")
+    d = call("create_draft", **alice, subject="native", to=["target@local.test"], body="<p>Files</p>")
+    d = call("update_draft", **alice, draftId=d["draftId"],
+             attachments=[dict(attachmentId=f["attachmentId"]) for f in (file, fallback)])
+    call("export_attachment", error=True, attachmentId=file["attachmentId"])
+    args = dict(**alice, draftId=d["draftId"])
+    url = request_review(args)
+    assert len(messages()) == 4
+    decide(url, "approve", [file["name"], fallback["name"], file["sha256"], fallback["sha256"]])
+    assert call("send_draft", **args)["success"]
+    received = messages()
+    assert len(received) == 5
+    sent = next(item for item in received if item["Subject"] == "native")
+    raw = urlopen(PIT+"message/"+sent["ID"]+"/raw").read()
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    assert [(a.get_filename(), a.get_payload(decode=True)) for a in message.iter_attachments()] == [
+        (file["name"], original), ("fallback.bin", b"fallback")]
+    sent_items = call("get_emails", **alice, folder="Sent")["emails"]
+    email_id = next(item["id"] for item in sent_items if item["subject"] == "native")
+    details = call("get_email_details", **alice, emailId=email_id)
+    attachment = next(a for a in details["attachments"] if a["name"] == file["name"])
+    stashed = call("get_email_attachment", **alice, emailId=email_id, attachmentId=attachment["attachmentId"])
+    download_once(stashed, original)
+    print("PASS ChatGPT fixture → draft edit → approval → SMTP and IMAP → resource_link, 1,280,000 bytes")
+
+
 def main():
     seed()
     denied(Request(APP+"/", b"{}", {"Content-Type":"application/json"}), 401)
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
+    native_schema(tools["import_chatgpt_file"])
     for t in tools.values():
         assert {"readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint"} <= t["annotations"].keys(), t["name"]
     assert "accountId" in tools["send_email"]["inputSchema"]["required"]
@@ -196,6 +307,7 @@ def main():
         decide(request_review(args), "approve", ["Response"])
         assert call("send_draft", **args)["success"]
     stash = call("get_email_attachment", **src, attachmentId=detail["attachments"][0]["attachmentId"])
+    download_once(stash, DATA)
     d = call("create_draft", accountId="bob", to=["dest@local.test"], subject="second",
              body="<b>Bob</b>", attachments=[dict(attachmentId=stash["attachmentId"])])
     args = dict(accountId="bob", draftId=d["draftId"])
@@ -222,6 +334,7 @@ def main():
             assert m["In-Reply-To"] == "<case@local.test>"
     assert {m["Subject"] for m in received} == {"edited", "Re: Original", "Fw: Original", "second"}
     print("PASS Mailpit STARTTLS, HTML, reply threading, forward, attachment equality and two senders")
+    native_files()
     calendar()
 
 

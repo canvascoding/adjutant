@@ -11,6 +11,9 @@ public interface IMcpKeyStore
     /// </summary>
     IReadOnlyList<McpApiKey> List();
 
+    /// <summary>Recheck a previously authenticated credential, including a configured bootstrap key.</summary>
+    McpApiKey? FindForRevalidation(string id) => List().FirstOrDefault(key => key.Id == id);
+
     /// <summary>
     /// Mints a new key and persists its hash. The returned secret is the only time the
     /// caller can see it — it is not recoverable from the store afterwards.

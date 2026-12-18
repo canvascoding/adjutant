@@ -20,7 +20,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$LAB_DIR/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=imaps \
-  -addext 'subjectAltName=DNS:imaps,DNS:mailpit,DNS:radicale' \
+  -addext 'subjectAltName=DNS:imaps,DNS:mailpit,DNS:radicale,DNS:app,DNS:files.test' \
   -keyout "$LAB_DIR/tls/key.pem" -out "$LAB_DIR/tls/cert.pem" 2>/dev/null
 chmod 644 "$LAB_DIR"/tls/*.pem
 python3 - "$LAB_DIR/appsettings.json" <<'PY'
@@ -35,8 +35,16 @@ accounts.append(dict(Id="calendar", Provider="dav", DisplayName="Local calendar"
                      ProviderConfig=dict(username="alice", password=secrets.token_hex(16),
                                          caldavUrl="https://radicale:5232/")))
 with open(sys.argv[1], "w") as out:
-    json.dump(dict(Adjutant=dict(Accounts=accounts, Network=dict(
-        AllowedPrivateHosts=["imaps","mailpit","radicale"]))), out)
+    json.dump(dict(
+        Kestrel=dict(Endpoints=dict(Http=dict(Url="http://+:8080"), Https=dict(Url="https://+:8443",
+            Certificate=dict(Path="/tls/cert.pem", KeyPath="/tls/key.pem")))),
+        ChatGptFiles=dict(AllowedHosts=["files.test"], PrivateTestHost="files.test"),
+        Adjutant=dict(ExternalBaseUrl="https://app:8443", Accounts=accounts, Network=dict(
+            AllowedPrivateHosts=["imaps","mailpit","radicale"]))), out)
 PY
 compose up --build -d --wait --wait-timeout 60
 compose run --rm --no-deps check
+if compose logs app | grep -F 'lab-secret-marker' >/dev/null; then
+  echo 'Signed URL leaked into server logs' >&2
+  exit 1
+fi

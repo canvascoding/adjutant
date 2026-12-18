@@ -7,6 +7,7 @@ using Adjutant.HttpServer.Identity;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
+using ModelContextProtocol.Protocol;
 
 namespace Adjutant.HttpServer.Endpoints;
 
@@ -75,6 +76,37 @@ public sealed class AttachmentLinkTool(
             expiresAt = link.ExpiresAt,
             example = $"curl -sS -f -o '{SafeFileName(entry.Name)}' '{url}'",
         });
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false)]
+    [Description("Return the original stored file as a single-use HTTPS MCP resource link. Pass the attachmentId from get_email_attachment in stash mode. Only use when the user requests the file. The link expires within five minutes.")]
+    public CallToolResult ExportAttachment(string attachmentId)
+    {
+        if (callerContext.Current.CredentialId is null)
+            throw new McpException("File export requires authentication.");
+        // Never build a bearer link from a caller-controlled Host header.
+        var origin = McpResource.ConfiguredOrigin(config.CurrentValue.ExternalBaseUrl);
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0)
+            throw new McpException("Set Adjutant:ExternalBaseUrl to the trusted HTTPS server origin.");
+        var entry = attachments.TryRead(attachmentId)
+            ?? throw new McpException("Attachment not available. Stash it again with get_email_attachment.");
+        var link = Create(AttachmentLinkKind.Download, entry.Id);
+        return new CallToolResult
+        {
+            Content =
+            [
+                new TextContentBlock { Text = "Original file. Download once before " +
+                    (entry.ExpiresAt < link.ExpiresAt ? entry.ExpiresAt : link.ExpiresAt).ToString("O") },
+                new ResourceLinkBlock
+                {
+                    Uri = origin.TrimEnd('/') + AttachmentEndpoints.LinkPath + "/" + link.Token,
+                    Name = SafeFileName(entry.Name),
+                    MimeType = entry.ContentType ?? "application/octet-stream",
+                    Size = entry.Bytes.LongLength
+                }
+            ]
+        };
     }
 
     private AttachmentLink Create(AttachmentLinkKind kind, string? attachmentId)
