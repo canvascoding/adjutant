@@ -135,7 +135,8 @@ internal static class AuthorizationEndpoint
 
         var identity = new ClaimsIdentity(TokenValidationParameters.DefaultAuthenticationType, Claims.Name, Claims.Role);
         if (profile is not null)
-            identity.SetClaim(ProfileClaim, profile.Export ? "read-export" : "read");
+            identity.SetClaim(ProfileClaim, profile.ReviewedWrites && http.Request.Form["reviewedWrites"] == "yes"
+                ? PublicProfile.ReviewedGrant : profile.ReadGrant);
         identity.SetClaim(Claims.Subject, subject)
             .SetClaim(Claims.Name, user.FindFirstValue(ClaimTypes.Name) ?? subject)
             .SetClaim(ProviderClaim, provider);
@@ -198,7 +199,8 @@ internal static class AuthorizationEndpoint
     }
 
     internal static bool IsOAuthParameter(string name) =>
-        !string.Equals(name, DecisionField, StringComparison.OrdinalIgnoreCase)
+        !string.Equals(name, "reviewedWrites", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(name, DecisionField, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, McpAccountSelection.ModeField, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, McpAccountSelection.AccountField, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, "__RequestVerificationToken", StringComparison.OrdinalIgnoreCase);

@@ -1,4 +1,4 @@
-"""Read-only ALL-INKL-style DAV fixture. Docker-internal, synthetic credentials only."""
+"""ALL-INKL-style DAV fixture. Docker-internal, synthetic credentials only."""
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ssl
@@ -21,6 +21,9 @@ END:VCALENDAR
 
 def md5(text):
     return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
+
+
+resources = {ROOT + "event.ics": EVENT.encode()}
 
 
 class Dav(BaseHTTPRequestHandler):
@@ -47,11 +50,25 @@ class Dav(BaseHTTPRequestHandler):
             href += "event.ics"
             prop = f"<c:calendar-data>{EVENT}</c:calendar-data>"
         else:
-            assert self.path == ROOT + "event.ics"
+            assert self.path.startswith(ROOT) and self.path.endswith(".ics")
+            data = resources.get(self.path)
+            etag = '"' + md5(data.decode()) + '"' if data else None
+            if self.command == "PUT":
+                assert self.path != ROOT + "event.ics"
+                valid = self.headers.get("If-Match") == etag if data else self.headers.get("If-None-Match") == "*"
+                if valid:
+                    resources[self.path] = body
+                self.send_response((204 if data else 201) if valid else 412)
+                self.end_headers()
+                return
+            if not data:
+                self.send_error(404)
+                return
             self.send_response(200)
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", "text/calendar")
             self.end_headers()
-            self.wfile.write(EVENT.encode())
+            self.wfile.write(data)
             return
         self.send_response(207)
         self.send_header("Content-Type", "application/xml")
@@ -60,7 +77,7 @@ class Dav(BaseHTTPRequestHandler):
           <d:response><d:href>{href}</d:href><d:propstat><d:prop>{prop}</d:prop>
           <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>""".encode())
 
-    do_PROPFIND = do_REPORT = do_GET = read_calendar
+    do_PROPFIND = do_REPORT = do_GET = do_PUT = read_calendar
 
 
 server = ThreadingHTTPServer(("0.0.0.0", 443), Dav)

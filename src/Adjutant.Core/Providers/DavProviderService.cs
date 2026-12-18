@@ -60,6 +60,12 @@ public sealed class DavProviderService : IDavProviderService
         var account = await _accountRegistry.GetAccountAsync(accountId)
             ?? throw new InvalidOperationException($"Account '{accountId}' not found in registry.");
 
+        return ConfigFor(account, _passwordProtector);
+    }
+
+    private static DavAccountConfig ConfigFor(AccountInfo account, PasswordProtector passwordProtector)
+    {
+        var accountId = account.Id;
         var pc = new Dictionary<string, string>(account.ProviderConfig, StringComparer.OrdinalIgnoreCase);
         DavHostPolicy.ApplyPreset(Get(pc, "preset"), pc);
 
@@ -81,7 +87,7 @@ public sealed class DavProviderService : IDavProviderService
         return new DavAccountConfig(
             AccountId: accountId,
             Username: username,
-            Password: _passwordProtector.Unprotect(storedPassword),
+            Password: passwordProtector.Unprotect(storedPassword),
             Preset: Get(pc, "preset"),
             CalDavUrl: caldavUrl,
             CardDavUrl: carddavUrl,
@@ -250,6 +256,51 @@ public sealed class DavProviderService : IDavProviderService
             ? null
             : IcalMapper.ToCalendarEvent(occurrence.Value.Event, accountId, target.CalendarId, eventId,
                 occurrence.Value.Occurrence, cfg.Username);
+    }
+
+    internal async Task<CalendarApprovals.Change> PrepareChangeAsync(AccountInfo account, string calendarId,
+        string? eventId, string? subject, DateTime? start, DateTime? end, string? timeZone, string? location,
+        string? body, bool? allDay, List<string>? attendees, CancellationToken ct)
+    {
+        var cfg = ConfigFor(account, _passwordProtector);
+        EnsureCalendar(cfg);
+        var entry = EntryUri(cfg, DavServiceKind.CalDav);
+        var calendar = (await ListCalendarsAsync(account.Id, ct)).SingleOrDefault(c => c.Id == calendarId)
+            ?? throw new ProviderOperationException("Select an explicit calendar from list_calendars.");
+        var collection = DavResourceId.Decode(calendar.Id);
+        if (eventId is null)
+        {
+            var uid = Guid.NewGuid().ToString();
+            var ics = IcalMapper.BuildNewEventIcs(uid, subject!, start!.Value, end!.Value,
+                location, attendees, body, timeZone, allDay ?? false);
+            return new(new Uri(collection, $"{uid}.ics"), calendar.Name, null, ics, null);
+        }
+
+        var target = await ResolveEventAsync(account.Id, calendarId, eventId, ct);
+        RejectSingleOccurrence(target, "Updating");
+        var get = await _http.GetAsync(target.Href, cfg.Username, cfg.Password, cfg.Preset,
+            DavServiceKind.CalDav, entry, ct);
+        EnsureHttpSuccess(get, "read event for approval");
+        if (get.StrongEtag is null || get.FinalUri != target.Href)
+            throw new ProviderOperationException("A direct event URL with a strong ETag is required for safe edits.");
+        var updated = IcalMapper.ApplyUpdates(get.Body, subject, start, end, location, attendees, timeZone, allDay, body);
+        return new(target.Href, calendar.Name, get.Body, updated, get.StrongEtag);
+    }
+
+    internal async Task<string> ApplyChangeAsync(AccountInfo account, CalendarApprovals.Change change, CancellationToken ct)
+    {
+        var cfg = ConfigFor(account, _passwordProtector);
+        EnsureCalendar(cfg);
+        if ((change.Before is null) != (change.Etag is null))
+            throw new ProviderOperationException("Invalid calendar revision.");
+        var result = await _http.PutAsync(change.Target, cfg.Username, cfg.Password, change.After,
+            "text/calendar; charset=utf-8", cfg.Preset, DavServiceKind.CalDav, EntryUri(cfg, DavServiceKind.CalDav),
+            change.Etag, ct, createOnly: change.Before is null);
+        if (result.StatusCode == HttpStatusCode.PreconditionFailed)
+            throw new ProviderOperationException("Calendar changed since review. Read it again and request a new approval.");
+        if (result.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created or HttpStatusCode.NoContent))
+            throw new ProviderOperationException("Calendar save unconfirmed. Read the calendar before retrying.");
+        return DavResourceId.Encode(change.Target);
     }
 
     public async Task<EventWriteResult> CreateEventAsync(

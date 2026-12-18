@@ -168,7 +168,10 @@
         var path = LocalReturnUrl.Sanitize(ReturnUrl);
         if (PrivateConsole)
         {
-            Navigation.NavigateTo(path.StartsWith("/admin/ui/accounts/", StringComparison.Ordinal) ? path : "/admin/ui", forceLoad: true);
+            var allowed = path.StartsWith("/admin/ui/accounts/", StringComparison.Ordinal) ||
+                          path.StartsWith("/admin/ui/mail-review/", StringComparison.Ordinal) ||
+                          path.StartsWith("/admin/ui/calendar-review/", StringComparison.Ordinal);
+            Navigation.NavigateTo(allowed ? path : "/admin/ui", forceLoad: true);
             return;
         }
         Navigation.NavigateTo(path.StartsWith("/connect/authorize?", StringComparison.Ordinal)

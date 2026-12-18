@@ -46,6 +46,8 @@ internal static class ChatGptReadResults
             if (data.ValueKind != JsonValueKind.Object)
                 throw new JsonException();
             var summary = contract.Label;
+            if (name == "send_draft" && data.TryGetProperty("reviewUrl", out _))
+                summary = "Not sent. Human approval required. Share the private review URL.";
             if (contract.Collection is { } key)
             {
                 if (!data.TryGetProperty(key, out var items) || items.ValueKind != JsonValueKind.Array)
@@ -62,7 +64,7 @@ internal static class ChatGptReadResults
         }
         catch (JsonException)
         {
-            throw new McpException("The read tool returned an invalid response.");
+            throw new McpException("The tool returned an invalid response.");
         }
     }
 
@@ -110,8 +112,20 @@ internal static class ChatGptReadResults
             isAllDay = flag, organizer = str, responseStatus = str,
             attendeeDetails = new { type = new[] { "array", "null" }, items = attendee }
         }));
+        var draft = Result(new { success = flag, accountId = str, draftId = str, emailId = str,
+            webLink = optional, threaded = flag }, null, "Draft saved. Nothing sent.");
         return new()
         {
+            ["create_draft"] = draft,
+            ["create_response_draft"] = draft,
+            ["update_draft"] = draft,
+            ["send_draft"] = new(JsonSerializer.SerializeToElement(new
+            {
+                type = "object", properties = new { success = flag, accountUsed = str, messageId = optional,
+                    reviewUrl = str, status = str }, required = new[] { "success", "accountUsed" }
+            }), null, "Draft sent."),
+            ["import_chatgpt_file"] = Result(new { attachmentId = str, name = str, contentType = str,
+                size = new { type = "integer" }, sha256 = str, expiresAt = str }, null, "File imported."),
             ["list_accounts"] = Result(new { accounts }, "accounts", "accounts"),
             ["get_emails"] = mailList,
             ["search_emails"] = mailList,

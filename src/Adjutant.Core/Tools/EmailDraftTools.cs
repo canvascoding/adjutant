@@ -25,7 +25,7 @@ public sealed class EmailDraftTools(
     IAttachmentStore attachmentStore,
     IOptionsMonitor<AdjutantConfiguration> configuration,
     ILogger<EmailDraftTools> logger,
-    Security.MailApprovals? approvals = null)
+    Security.MailApprovals? approvals = null, ReadOnlyAccess? access = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -61,6 +61,7 @@ public sealed class EmailDraftTools(
             CountRecipients(to, cc, bcc), accountId);
 
         var account = await ToolGuard.RequireAccountAsync(accountRegistry, accountId, AccountPermission.EmailDraft);
+        RequireSender(account);
 
         // Resolved last, so a refused draft leaves single-use stash ids for a retry.
         var resolved = attachments is { Count: > 0 }
@@ -111,6 +112,7 @@ public sealed class EmailDraftTools(
             responseKind, CountRecipients(to, cc, bcc), accountId);
 
         var account = await ToolGuard.RequireAccountAsync(accountRegistry, accountId, AccountPermission.EmailDraft);
+        RequireSender(account);
         // A response draft reads the original, so it needs read access too.
         ToolGuard.RequirePermission(account, AccountPermission.EmailRead);
 
@@ -162,6 +164,7 @@ public sealed class EmailDraftTools(
         logger.LogInformation("Updating draft: accountId={AccountId}", accountId);
 
         var account = await ToolGuard.RequireAccountAsync(accountRegistry, accountId, AccountPermission.EmailDraft);
+        RequireSender(account);
 
         // An empty list is a deliberate "remove all", so it is passed on as an empty list.
         var resolved = attachments is { Count: > 0 }
@@ -193,6 +196,7 @@ public sealed class EmailDraftTools(
         ToolGuard.RequireNonEmpty(draftId, nameof(draftId));
 
         var account = await ToolGuard.RequireAccountAsync(accountRegistry, accountId, AccountPermission.EmailDraft);
+        RequireSender(account);
 
         try
         {
@@ -216,6 +220,7 @@ public sealed class EmailDraftTools(
         ToolGuard.RequireNonEmpty(draftId, nameof(draftId));
 
         var account = await ToolGuard.RequireAccountAsync(accountRegistry, accountId, AccountPermission.EmailSend);
+        RequireSender(account);
 
         try
         {
@@ -226,10 +231,22 @@ public sealed class EmailDraftTools(
             logger.LogInformation("Sent draft from account {AccountId}", account.Id);
             return JsonSerializer.Serialize(new { success = true, messageId, accountUsed = account.Id }, JsonOptions);
         }
+        catch (Security.MailApprovals.ReviewRequired review) when (access?.Reviewed == true)
+        {
+            return JsonSerializer.Serialize(new { success = false, accountUsed = account.Id,
+                reviewUrl = review.Url, status = "Not sent. Review privately within five minutes, then retry send_draft." });
+        }
         catch (Exception ex) when (ex is not McpException)
         {
             throw Failure("send draft", ex);
         }
+    }
+
+    private void RequireSender(AccountInfo account)
+    {
+        if (access is not null && (!access.Reviewed || approvals is null ||
+            providerFactory.GetProvider(account.Provider) is not Providers.ImapProviderService))
+            throw new McpException("Choose an authorized IMAP sender account.");
     }
 
     private string? MarkerName

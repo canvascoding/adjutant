@@ -39,7 +39,7 @@ internal sealed class RequireOwnerStillAllowed(
         // A configuration change must never expand an already approved grant.
         var grant = principal.FindFirst(AuthorizationEndpoint.ProfileClaim)?.Value;
         if ((profile is null && grant is not null) ||
-            (profile is not null && (grant != (profile.Export ? "read-export" : "read") ||
+            (profile is not null && ((grant != profile.ReadGrant && !profile.IsReviewed(principal)) ||
             !principal.HasPresenter(PublicProfile.Client) ||
             !principal.HasClaim(c => c.Type == McpAccountSelection.ClaimType) ||
             principal.FindFirst(AuthorizationEndpoint.ProviderClaim)?.Value != (profile.Local is null ? AdminOidc.GoogleScheme : LocalAccess.Scheme) ||

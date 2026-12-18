@@ -48,7 +48,8 @@ public class AdminAuthMiddleware
     }
 
     private static string LoginPage(string path) => "/admin/ui/login" +
-        (path.StartsWith("/admin/ui/mail-review/", StringComparison.OrdinalIgnoreCase)
+        (path.StartsWith("/admin/ui/mail-review/", StringComparison.OrdinalIgnoreCase) ||
+         path.StartsWith("/admin/ui/calendar-review/", StringComparison.OrdinalIgnoreCase)
             ? LocalReturnUrl.Query("returnUrl", path) : "");
 
     public async Task InvokeAsync(HttpContext context)

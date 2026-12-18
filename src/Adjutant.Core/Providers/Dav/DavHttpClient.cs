@@ -77,9 +77,9 @@ public sealed class DavHttpClient
         DavServiceKind kind,
         Uri entryUri,
         string? ifMatch,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, bool createOnly = false) =>
         SendAsync(HttpMethod.Put, uri, username, password, body, contentType,
-            preset, kind, entryUri, depth: null, ifMatch, cancellationToken);
+            preset, kind, entryUri, depth: null, ifMatch, cancellationToken, createOnly);
 
     public Task<DavHttpResult> DeleteAsync(
         Uri uri,
@@ -105,7 +105,7 @@ public sealed class DavHttpClient
         Uri entryUri,
         int? depth,
         string? ifMatch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool createOnly = false)
     {
         var digest = kind == DavServiceKind.CalDav && DavHostPolicy.IsAllInklCalendar(entryUri);
         var current = uri;
@@ -130,6 +130,8 @@ public sealed class DavHttpClient
             if (depth is not null)
                 request.Headers.TryAddWithoutValidation("Depth", depth.Value.ToString());
 
+            if (createOnly)
+                request.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Any);
             if (!string.IsNullOrWhiteSpace(ifMatch))
                 request.Headers.TryAddWithoutValidation("If-Match", QuoteEtag(ifMatch));
 
@@ -172,7 +174,10 @@ public sealed class DavHttpClient
                 _logger.LogWarning("DAV {Method} failed with {Status}", method, (int)response.StatusCode);
             }
 
-            return new DavHttpResult(response.StatusCode, responseBody, etag, current);
+            return new DavHttpResult(response.StatusCode, responseBody, etag, current)
+            {
+                StrongEtag = response.Headers.ETag is { IsWeak: false } tag && tag.Tag != "*" ? tag.Tag : null
+            };
         }
 
         throw new InvalidOperationException($"Too many DAV redirects (>{MaxRedirects}) starting at '{uri}'.");
@@ -212,6 +217,7 @@ public sealed record DavHttpResult(
     string? Etag,
     Uri FinalUri)
 {
+    public string? StrongEtag { get; init; }
     public bool IsSuccess =>
         ((int)StatusCode >= 200 && (int)StatusCode < 300) || StatusCode == HttpStatusCode.MultiStatus;
 }

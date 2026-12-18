@@ -7,11 +7,17 @@ using Microsoft.AspNetCore.HttpOverrides;
 
 namespace Adjutant.HttpServer.Security;
 
-/// <summary>Personal, read-only ChatGPT endpoint. Trust socket peers, never an admin header.</summary>
+/// <summary>Personal, permission-scoped ChatGPT endpoint. Trust socket peers, never an admin header.</summary>
 public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? AdminProxy, bool Export)
 {
     private static readonly object PrivatePeer = new();
     internal static bool IsPrivate(HttpContext? context) => context?.Items[PrivatePeer] is true;
+    internal bool ReviewedWrites { get; init; }
+    internal const string ReviewedGrant = "reviewed-v1";
+    internal string ReadGrant => Export ? "read-export" : "read";
+    internal bool IsReviewed(System.Security.Claims.ClaimsPrincipal? principal) =>
+        ReviewedWrites && principal?.FindFirst(AuthorizationEndpoint.ProfileClaim)?.Value == ReviewedGrant;
+
     internal Uri? AdminOrigin { get; init; }
     internal LocalAccess? Local { get; init; }
     internal const string Client = "https://chatgpt.com/oauth/client.json";
@@ -52,7 +58,11 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
             throw new InvalidOperationException("Public and private hosts must be distinct.");
         if (admin?.MapToIPv6().Equals(proxy.MapToIPv6()) == true)
             throw new InvalidOperationException("AdminProxy must be a separate private gateway.");
-        return new(origin, proxy, admin, config.GetValue<bool>("PublicProfile:AllowAttachmentExport")) { Local = local, AdminOrigin = adminOrigin };
+        var writes = config.GetValue<bool>("PublicProfile:ReviewedWrites");
+        if (writes && adminOrigin is null)
+            throw new InvalidOperationException("Reviewed writes require a private Tailscale console.");
+        return new(origin, proxy, admin, config.GetValue<bool>("PublicProfile:AllowAttachmentExport"))
+            { Local = local, AdminOrigin = adminOrigin, ReviewedWrites = writes };
     }
 
     internal static void Configure(WebApplication app, PublicProfile? profile)
@@ -119,7 +129,7 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
                     }
                 }
                 if ((admin is not true && !profile.PublicRoute(path, request.Method)) ||
-                    (tailnet is not null && !PrivateRoute(request.Path)))
+                    (tailnet is not null && !profile.PrivateRoute(request.Path)))
                 {
                     http.Response.StatusCode = 404;
                     return;
@@ -156,7 +166,9 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
     private static bool IsTailnetAddress(IPAddress? address) => address is not null &&
         (Tail4.Contains(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address) || Tail6.Contains(address));
 
-    private static bool PrivateRoute(PathString path) =>
+    private bool PrivateRoute(PathString path) =>
+        (ReviewedWrites && (path.StartsWithSegments("/admin/ui/mail-review") ||
+                            path.StartsWithSegments("/admin/ui/calendar-review"))) ||
         path == "/admin/ui" || path == "/admin/ui/" || path == "/admin/ui/login" ||
         path == "/admin/auth/logout" || path == "/admin/ui/access" ||
         path.StartsWithSegments("/admin/ui/accounts") || path.StartsWithSegments("/_blazor") ||
@@ -171,5 +183,5 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
         || (Local is null && path is "/admin/auth/login/google" or "/admin/auth/signin/google")
         || (method == "GET" && (path.StartsWith("/css/", StringComparison.Ordinal)
             || path.StartsWith("/_framework/", StringComparison.Ordinal)
-            || (Export && path.StartsWith("/attachments/links/", StringComparison.Ordinal))));
+            || ((Export || ReviewedWrites) && path.StartsWith("/attachments/links/", StringComparison.Ordinal))));
 }

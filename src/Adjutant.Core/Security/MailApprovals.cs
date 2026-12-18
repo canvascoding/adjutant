@@ -7,7 +7,7 @@ using ModelContextProtocol;
 namespace Adjutant.Core.Security;
 
 /// <summary>HTTP only. Approval is consumed before SMTP, even on ambiguous delivery failure.</summary>
-public sealed class MailApprovals(IMcpCallerContextAccessor callers, TimeProvider clock)
+public sealed class MailApprovals(IMcpCallerContextAccessor callers, TimeProvider clock, ReviewOrigin? origin = null)
 {
     public sealed record Review(Guid Id, AccountInfo Account, string Draft, string Credential,
         string Digest, string Preview, DateTimeOffset Expires, bool Approved = false);
@@ -95,8 +95,14 @@ public sealed class MailApprovals(IMcpCallerContextAccessor callers, TimeProvide
         }
     }
 
-    private static McpException Pending(Guid id) =>
-        new($"Not sent. Review at /admin/ui/mail-review/{id} within five minutes. Retry send_draft only after approval.");
+    internal sealed class ReviewRequired(string url) : Exception("Mail review required.")
+    {
+        public string Url { get; } = url;
+    }
+
+    private Exception Pending(Guid id) => origin is null
+        ? new McpException($"Not sent. Review at /admin/ui/mail-review/{id} within five minutes. Retry send_draft only after approval.")
+        : new ReviewRequired($"{origin.BaseUrl}/admin/ui/mail-review/{id}");
 
     private static string Preview(MimeMessage message)
     {
