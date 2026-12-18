@@ -109,26 +109,39 @@ public partial class ImapProviderService
             {
                 folders = folders.Where(f => Included(f, cfg))
                     .OrderByDescending(f => query.Length > 0 && f.FullName.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    .ThenByDescending(f => f == client.Inbox).ToArray();
+                    .ThenByDescending(f => f == client.Inbox)
+                    .ThenByDescending(f => f.Attributes.HasFlag(FolderAttributes.Archive) ||
+                        f.Name is "Archiv" or "Archive").ToArray();
             }
 
-            var timer = System.Diagnostics.Stopwatch.StartNew();
+            // A single large BODY search can exceed the page budget. Interrupt that command
+            // without discarding earlier matches. An explicitly targeted folder gets the full timeout.
+            using var page = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (string.IsNullOrWhiteSpace(folder)) page.CancelAfter(TimeSpan.FromSeconds(12));
             for (int i = folderOffset; i < folders.Length; i++)
             {
-                if (i - folderOffset >= 200 || timer.Elapsed.TotalSeconds > 16)
+                if (i - folderOffset >= 200 || page.IsCancellationRequested)
                 {
+                    ct.ThrowIfCancellationRequested();
                     warnings.Add($"Incomplete search. Repeat with folderOffset={i} to continue through {folders.Length} folders.");
                     break;
                 }
                 var f = folders[i];
                 try
                 {
-                    await f.OpenAsync(FolderAccess.ReadOnly, ct);
+                    await f.OpenAsync(FolderAccess.ReadOnly, page.Token);
                     if (f.Count == 0) continue;
-                    var ids = (await f.SearchAsync(filter, ct)).OrderByDescending(u => u.Id).Take(count).ToArray();
+                    var ids = (await f.SearchAsync(filter, page.Token)).OrderByDescending(u => u.Id).Take(count).ToArray();
                     if (ids.Length == 0) continue;
-                    var summaries = await f.FetchAsync(ids, EnvelopeItems & ~MessageSummaryItems.Headers, ct);
+                    var summaries = await f.FetchAsync(ids, EnvelopeItems & ~MessageSummaryItems.Headers, page.Token);
                     results.AddRange(summaries.Select(s => SummaryToEmail(s, f.FullName, f.UidValidity, accountId)));
+                }
+                catch (Exception ex) when (page.IsCancellationRequested && !ct.IsCancellationRequested &&
+                    (ex is OperationCanceledException || IsConnectionException(ex)))
+                {
+                    warnings.Add($"Incomplete search. Search folder '{f.FullName}' separately. " +
+                        $"Continue with folderOffset={i + 1} for the remaining {folders.Length - i - 1} folders.");
+                    break;
                 }
                 catch (Exception ex) when (ex is ImapCommandException or FolderNotFoundException or UnauthorizedAccessException)
                 {

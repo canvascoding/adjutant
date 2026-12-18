@@ -4,8 +4,14 @@ import ssl
 
 
 async def copy(reader, writer):
+    delayed_searches = 0
     try:
         while data := await reader.read(65536):
+            # Force a single slow search after the first successful folder in the timeout test.
+            if b" UID SEARCH " in data.upper() and b"slowfixture" in data.lower():
+                delayed_searches += 1
+                if delayed_searches == 2:
+                    await asyncio.sleep(16)
             writer.write(data)
             await writer.drain()
     finally:

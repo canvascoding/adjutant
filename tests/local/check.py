@@ -100,7 +100,7 @@ def seed():
                 sample = EmailMessage()
                 sample["From"], sample["To"] = "school@local.test", "lima@local.test"
                 sample["Cc"], sample["Subject"] = "copy@local.test", "Exam"
-                sample.set_content("Schiller appointment")
+                sample.set_content("Schiller appointment slowfixture")
                 for path in ["Schools", "Schools"+sep+"Friedrich Schiller", "Trash", "Spam"]:
                     assert c.create('"'+path+'"')[0] == "OK"
                     if path != "Schools":
@@ -316,6 +316,10 @@ def main():
     assert find(folder="Trash")["emails"][0]["folder"] == "Trash"
     assert school["path"] in str(find(folder="Colegio Friedrich von Schiller")["warnings"])
     assert not call("get_email_details", **alice, emailId=hit["id"])["isRead"]
+    # "Schiller" prioritizes the school folder, then the proxy stalls on the inbox.
+    partial = find(query="Schiller", body="slowfixture")
+    assert partial["emails"] == [hit] and "folderOffset=2" in str(partial["warnings"]), partial
+    assert not find(folderOffset=2)["emails"]
     assert not find()["emails"][0]["isRead"]
     print("PASS nested folders, global and filtered search, isolation, suggestions, spam/trash and unread flags")
     src = dict(**alice, emailId=call("get_emails", **alice)["emails"][0]["id"])
