@@ -231,7 +231,7 @@ public sealed class EmailDraftTools(
             logger.LogInformation("Sent draft from account {AccountId}", account.Id);
             return JsonSerializer.Serialize(new { success = true, messageId, accountUsed = account.Id }, JsonOptions);
         }
-        catch (Security.MailApprovals.ReviewRequired review) when (access?.Reviewed == true)
+        catch (Security.MailApprovals.ReviewRequired review) when (access?.CanWrite == true)
         {
             return JsonSerializer.Serialize(new { success = false, accountUsed = account.Id,
                 reviewUrl = review.Url, status = "Not sent. Review privately within five minutes, then retry send_draft." });
@@ -244,7 +244,7 @@ public sealed class EmailDraftTools(
 
     private void RequireSender(AccountInfo account)
     {
-        if (access is not null && (!access.Reviewed || approvals is null ||
+        if (access is not null && (!access.CanWrite || approvals is null ||
             providerFactory.GetProvider(account.Provider) is not Providers.ImapProviderService))
             throw new McpException("Choose an authorized IMAP sender account.");
     }

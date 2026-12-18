@@ -641,7 +641,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             { Text = body };
         }
 
-        if (_approvals is not null)
+        if (_approvals is not null && !_approvals.AllowsDirect(cfg.Account))
             throw new ProviderOperationException("Direct sending is disabled. Create and review a draft.");
         await SendAndFileAsync(cfg, message, cancellationToken);
         return message.MessageId ?? string.Empty;

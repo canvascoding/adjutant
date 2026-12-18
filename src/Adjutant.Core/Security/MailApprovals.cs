@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Adjutant.Core.Models;
+using Adjutant.Core.Services;
 using MimeKit;
 using ModelContextProtocol;
 
@@ -56,6 +57,14 @@ public sealed class MailApprovals(IMcpCallerContextAccessor callers, TimeProvide
         }
     }
 
+    internal bool AllowsDirect(AccountInfo account)
+    {
+        var caller = callers.Current;
+        return caller.NativeWrites && caller.CredentialId is not null && caller.CanAccessAccount(account) &&
+            caller.AllowsAccount(account.Id) && AccountActivity.IsActive(account) &&
+            AccountCapabilities.IsAllowed(account, AccountPermission.EmailSend);
+    }
+
     public void Require(AccountInfo account, string draft, MailboxAddress sender, MimeMessage message)
     {
         var credential = callers.Current.CredentialId
@@ -64,6 +73,8 @@ public sealed class MailApprovals(IMcpCallerContextAccessor callers, TimeProvide
             from.Address != sender.Address || message.Sender is not null ||
             message.Headers.Any(h => h.Field.StartsWith("Resent-", StringComparison.OrdinalIgnoreCase)))
             throw new McpException("Draft sender does not match the configured sender.");
+
+        if (AllowsDirect(account)) return;
 
         using var hash = SHA256.Create();
         using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write))

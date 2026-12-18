@@ -119,6 +119,7 @@ internal static class ChatGptReadResults
             ["create_draft"] = draft,
             ["create_response_draft"] = draft,
             ["update_draft"] = draft,
+            ["send_email"] = Result(new { success = flag, accountUsed = str, messageId = str }, null, "Email sent."),
             ["send_draft"] = new(JsonSerializer.SerializeToElement(new
             {
                 type = "object", properties = new { success = flag, accountUsed = str, messageId = optional,

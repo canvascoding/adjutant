@@ -50,12 +50,23 @@ Ein öffentlicher OAuth-Client beweist seine Identität nicht durch eine Signatu
 - Bei reiner Lesefreigabe und aktiviertem Anhangexport kommen `get_email_attachment` und `export_attachment` hinzu. Ein Profilwechsel erfordert eine passende neue Zustimmung. Der Abruf kann Inhalte direkt im Toolresultat zurückgeben. Ein ausgegebener Link ist bis zu fünf Minuten selbst eine Zugangsberechtigung. Der erste Abruf verbraucht ihn. Eine ausdrückliche Anforderung pro Datei ist eine Anweisung an den Agenten. Es gibt keinen zusätzlichen serverseitigen Bestätigungsdialog pro Export. Für sensible Postfächer deaktiviert lassen.
 - E-Mail- und Kalenderinhalte bleiben unzuverlässige Eingaben. Auch ein lesender Agent kann Informationen in eine Unterhaltung oder an andere angebundene Werkzeuge übertragen. Konten und weitere Apps entsprechend begrenzen.
 
-## Optionale Entwürfe und Einzelfreigaben
+## Schreibrechte in ChatGPT
 
-Im öffentlichen Profil ist `ADJUTANT_PublicProfile__ReviewedWrites` standardmäßig aus. Zum Aktivieren sind die lokale Anmeldung und die private Tailscale-Konsole mit eigenem AdminProxy und AdminOrigin erforderlich. Bestehende Lesefreigaben bleiben beim Einschalten unverändert. In ChatGPT die App neu verbinden, die gewünschten Konten auswählen und das zusätzliche Kontrollkästchen aktivieren. Ohne Häkchen gibt es keine Schreibrechte. Beim Abschalten werden erweiterte Tokens abgewiesen.
+Im öffentlichen Profil ist `ADJUTANT_PublicProfile__ReviewedWrites` standardmäßig aus. Zum Aktivieren sind die lokale Anmeldung und die private Tailscale-Konsole mit eigenem AdminProxy und AdminOrigin erforderlich. Bestehende Lesefreigaben bleiben beim Einschalten unverändert. In ChatGPT die App neu verbinden, die gewünschten Konten auswählen und eine Berechtigungsstufe wählen. „Nur lesen“ ist vorausgewählt. Beim Abschalten werden erweiterte Tokens abgewiesen.
 
 - Für IMAP ein Konto mit Absender und `emailDraft` auswählen. Entwürfe, Antworten und Weiterleitungen werden sofort im Postfach gespeichert. Auch bestehende Entwürfe können geändert werden. Nach jeder Änderung die neue Entwurfs-ID verwenden.
 - Die zusätzliche Zustimmung erlaubt auch Dateiimport und Anhangexport unabhängig vom Export-Schalter für Leser. Einmalige Downloadlinks wie Zugangsdaten behandeln.
+### Direkt über ChatGPT
+
+Mit `ADJUTANT_PublicProfile__ReviewedWrites=true` und zusätzlich `ADJUTANT_PublicProfile__NativeWrites=true` erscheint die dritte Auswahl „Direkt über ChatGPT senden und Termine anlegen oder ändern“. Nur eine neue ausdrückliche OAuth-Zustimmung erteilt den direkten Zugriff. Alte Lese- und Einzelfreigaben behalten ihre Grenzen, auch nach Token-Erneuerung. Beim Abschalten von NativeWrites werden direkte Tokens abgewiesen.
+
+- `send_email` und `send_draft` versenden sofort mit dem explizit gewählten IMAP-Konto und dessen festem Absender. Voraussetzung ist `emailSend`. Für Antworten und Weiterleitungen zuerst `create_response_draft` verwenden.
+- `create_event` und `update_event` schreiben sofort mit den jeweiligen CalDAV-Rechten und Versionsprüfungen. Der Anbieter kann Teilnehmer benachrichtigen. Löschwerkzeuge bleiben gesperrt.
+- Der Server akzeptiert gültige direkte OAuth-Aufrufe ohne weitere Bestätigung. Er kann keinen vorherigen Klick in ChatGPT nachweisen. Wer für jede Änderung eine Rückfrage möchte, kann in ChatGPT „Allow read-only tools“ wählen, sofern verfügbar. Für eine serverseitige Prüfung den Tailscale-Modus verwenden.
+- Nach dem erneuten Verbinden die Werkzeugliste in ChatGPT aktualisieren und einen neuen Chat öffnen. Im direkten Modus enthält `tools/list` 17 Werkzeuge einschließlich `send_email`, ohne `apply_calendar_change`. Zur Kontrolle nur die Liste und `list_accounts` abrufen. Eine Rechteanzeige allein bestätigt keine erfolgreiche Übernahme der Werkzeuge durch den Client.
+
+### Einzelfreigabe über Tailscale
+
 - Für den Versand ist zusätzlich zum passenden Absender `emailSend` erforderlich. `send_draft` liefert zunächst einen privaten Link. Über Tailscale anmelden, Empfänger, Text und Anhangsdaten prüfen und einmalig freigeben. Erst ein erneuter Aufruf mit denselben IDs versendet den unveränderten Entwurf.
 - Für CalDAV im jeweiligen Konto Lesen und Schreiben erlauben. `create_event` und `update_event` liefern einen Vorschlag. Vorher und nachher vergleichen, auch die Teilnehmer prüfen. Der Anbieter kann Einladungen verschicken. Nach privater Zustimmung mit `apply_calendar_change` und derselben Review-ID speichern. Änderungen erfordern einen starken ETag. Einzelne Serienvorkommen werden nicht bearbeitet.
 - Freigaben gelten höchstens fünf Minuten ab Anforderung, nur für die anfordernde Verbindung und nur einmal. Sie liegen im Arbeitsspeicher einer Instanz. Bei unklarem Ergebnis vor einem neuen Versuch den tatsächlichen Stand prüfen. Keine Löschwerkzeuge und kein direkter Versand.

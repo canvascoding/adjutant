@@ -24,6 +24,7 @@ public sealed record McpCallerContext(
     string OrganizationId = AccountInfo.DefaultOrganizationId,
     bool IsInstanceAdmin = false)
 {
+    public bool NativeWrites { get; init; }
     public bool ReviewedWrites { get; init; }
 
     public static McpCallerContext Unrestricted { get; } = new(null, null, []) { IsUnrestricted = true };

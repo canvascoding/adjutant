@@ -122,7 +122,7 @@ else
             case "imap":
                 @if (PrivateConsole)
                 {
-                    <div class="alert alert-info">@(Services.GetService<Adjutant.HttpServer.Security.PublicProfile>()?.ReviewedWrites == true ? "Versand erfordert eine separate Freigabe." : "ChatGPT hat hier nur Lesezugriff.") Zugangsdaten gelten für IMAP und SMTP. Das Passwort wird verschlüsselt gespeichert.</div>
+                    <div class="alert alert-info">@(Services.GetService<Adjutant.HttpServer.Security.PublicProfile>()?.ReviewedWrites == true ? "Versand hängt von Kontorechten und der gewählten OAuth-Freigabe ab." : "ChatGPT hat hier nur Lesezugriff.") Zugangsdaten gelten für IMAP und SMTP. Das Passwort wird verschlüsselt gespeichert.</div>
                 }
                 <div class="row">
                     <div class="col-md-6 mb-3">

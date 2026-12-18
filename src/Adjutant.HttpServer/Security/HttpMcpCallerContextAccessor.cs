@@ -96,7 +96,7 @@ internal sealed class HttpMcpCallerContextAccessor(
             var owner = subject == AuthorizationEndpoint.AdminTokenSubject ? null : subject;
             return new McpCallerContext(owner, authorizationId, allowedAccounts,
                 IsInstanceAdmin: profile is null && owner is not null && users.IsInstanceAdmin(owner))
-                { ReviewedWrites = profile?.IsReviewed(principal) == true };
+                { ReviewedWrites = profile?.IsReviewed(principal) == true, NativeWrites = profile?.IsNative(principal) == true };
         }
 
         return null;

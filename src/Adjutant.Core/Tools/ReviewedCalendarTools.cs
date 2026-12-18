@@ -13,15 +13,15 @@ namespace Adjutant.Core.Tools;
 [McpServerToolType]
 public sealed class ReviewedCalendarTools(
     [FromKeyedServices(McpAccountRegistry.ServiceKey)] IAccountRegistry registry,
-    IProviderServiceFactory providers, CalendarApprovals approvals)
+    IProviderServiceFactory providers, CalendarApprovals approvals, IMcpCallerContextAccessor callers)
 {
-    public sealed record Pending(Guid ReviewId, string ReviewUrl, string Status);
+    public sealed record ChangeResult(bool Saved, string? EventId, Guid? ReviewId, string? ReviewUrl, string Status);
     public sealed record Applied(bool Saved, string EventId);
 
     [McpServerTool(Name = "create_event", ReadOnly = false, Destructive = false, OpenWorld = true,
         Idempotent = false, UseStructuredContent = true)]
     [Description("Prepare a CalDAV event for private human review. Nothing is written yet. Use an explicit calendar ID, local ISO times and an IANA time zone. All-day end is exclusive. Give the user the review URL, then use apply_calendar_change only after approval.")]
-    public Task<Pending> CreateEvent(string accountId, string calendarId, string subject, DateTime start,
+    public Task<ChangeResult> CreateEvent(string accountId, string calendarId, string subject, DateTime start,
         DateTime end, string timeZone, string? location = null, string? body = null, bool isAllDay = false,
         List<string>? attendees = null, CancellationToken ct = default)
     {
@@ -32,7 +32,7 @@ public sealed class ReviewedCalendarTools(
     [McpServerTool(Name = "update_event", ReadOnly = false, Destructive = true, OpenWorld = true,
         Idempotent = false, UseStructuredContent = true)]
     [Description("Prepare changes to a CalDAV event. Omit unchanged fields. Supply both local ISO times and IANA time zone when rescheduling. Attendees replace the full list and may be notified. Share the review URL and use apply_calendar_change only after human approval.")]
-    public Task<Pending> UpdateEvent(string accountId, string calendarId, string eventId, string? subject = null,
+    public Task<ChangeResult> UpdateEvent(string accountId, string calendarId, string eventId, string? subject = null,
         DateTime? start = null, DateTime? end = null, string? timeZone = null, string? location = null,
         string? body = null, bool? isAllDay = null, List<string>? attendees = null, CancellationToken ct = default)
     {
@@ -52,7 +52,7 @@ public sealed class ReviewedCalendarTools(
         return (account, dav);
     }
 
-    private async Task<Pending> Prepare(string accountId, string calendarId, string? eventId, string? subject,
+    private async Task<ChangeResult> Prepare(string accountId, string calendarId, string? eventId, string? subject,
         DateTime? start, DateTime? end, string? timeZone, string? location, string? body, bool? allDay,
         List<string>? attendees, CancellationToken ct)
     {
@@ -70,10 +70,17 @@ public sealed class ReviewedCalendarTools(
         {
             var change = await dav.PrepareChangeAsync(account, calendarId, eventId, subject, start, end,
                 timeZone, location, body, allDay, attendees, ct);
+            if (callers.Current.NativeWrites)
+            {
+                var (current, provider) = await Resolve(accountId);
+                if (!account.HasSameConnection(current)) throw new McpException("Calendar account changed.");
+                var savedId = await provider.ApplyChangeAsync(current, change, ct);
+                return new(true, savedId, null, null, "Saved.");
+            }
             var (id, url) = approvals.Request(account, change);
-            return new(id, url, "Not saved. Review privately within five minutes.");
+            return new(false, null, id, url, "Not saved. Review privately within five minutes.");
         }
-        catch (Exception ex) when (ex is not McpException) { throw ToolGuard.Failure("prepare calendar change", ex); }
+        catch (Exception ex) when (ex is not McpException) { throw ToolGuard.Failure("process calendar change", ex); }
     }
 
     [McpServerTool(Name = "apply_calendar_change", ReadOnly = false, Destructive = true, OpenWorld = true,

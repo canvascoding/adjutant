@@ -28,7 +28,7 @@ public sealed class PublicProfileTests
     {
         var app = new AdjutantApp(new
         {
-            PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export, ReviewedWrites = writes,
+            PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export, ReviewedWrites = writes, NativeWrites = writes,
                 AdminProxy = console ? "192.0.2.2" : null,
                 AdminOrigin = console ? "https://private.example.ts.net:8443" : null,
                 LocalCodeSha256 = code is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(code))) },
@@ -158,12 +158,13 @@ public sealed class PublicProfileTests
     }
 
     [TestMethod]
-    [DataRow(true, false, false, false)]
-    [DataRow(false, false, false, false)]
-    [DataRow(false, true, false, false)]
-    [DataRow(false, true, true, false)]
-    [DataRow(false, true, true, true)]
-    public async Task Consent_tokens_tools_and_revoke(bool export, bool local, bool writes, bool reviewed)
+    [DataRow(true, false, false, false, false)]
+    [DataRow(false, false, false, false, false)]
+    [DataRow(false, true, false, false, false)]
+    [DataRow(false, true, true, false, false)]
+    [DataRow(false, true, true, true, false)]
+    [DataRow(false, true, true, true, true)]
+    public async Task Consent_tokens_tools_and_revoke(bool export, bool local, bool writes, bool reviewed, bool native)
     {
         var code = local ? Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)) : null;
         using var app = Start(export, code, console: writes, writes: writes);
@@ -200,7 +201,7 @@ public sealed class PublicProfileTests
         StringAssert.Contains(all.Query, "invalid_request");
         var lab = (export || reviewed) && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
         var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
-            allowedAccounts: lab ? ["own", "digest"] : ["own"], reviewed: reviewed);
+            allowedAccounts: lab ? ["own", "digest"] : ["own"], reviewed: reviewed, native: native);
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
         Assert.AreEqual(Redirect, approved.GetLeftPart(UriPartial.Path));
@@ -221,8 +222,16 @@ public sealed class PublicProfileTests
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
         Assert.AreEqual(reviewed ? 15 : 7, schemas.Count);
         foreach (var name in new[] { "create_draft", "create_response_draft", "update_draft", "send_draft",
-            "create_event", "update_event", "apply_calendar_change", "import_chatgpt_file" })
+            "create_event", "update_event", "import_chatgpt_file" })
             Assert.AreEqual(reviewed, body.Contains($"\"name\":\"{name}\""), name);
+        Assert.AreEqual(native, schemas.ContainsKey("send_email"));
+        Assert.AreEqual(reviewed && !native, schemas.ContainsKey("apply_calendar_change"));
+        Assert.AreEqual(writes, browser.ConsentPage.Contains("direct-v1"));
+        if (native)
+        {
+            StringAssert.Contains(body, "Immediately send the stored draft");
+            StringAssert.Contains(body, "Immediately create a CalDAV event");
+        }
         if (writes && !reviewed)
         {
             var blocked = await (await Rpc(http, access, "create_draft", args: new
@@ -233,6 +242,7 @@ public sealed class PublicProfileTests
         Assert.AreEqual(export || reviewed, body.Contains("\"name\":\"export_attachment\""));
         foreach (var tool in new[] { "delete_email", "bulk_move_emails", "send_email", "delete_draft", "delete_event", "unsubscribe_from_email", "create_attachment_upload_link" })
         {
+            if (native && tool == "send_email") continue;
             Assert.IsFalse(body.Contains($"\"name\":\"{tool}\""));
             var call = await (await Rpc(http, access, tool)).Content.ReadAsStringAsync();
             Assert.IsTrue(call.Contains("\"error\"") || call.Contains("\"isError\":true"), tool);
@@ -254,7 +264,8 @@ public sealed class PublicProfileTests
         Assert.AreEqual(HttpStatusCode.OK, (await Rpc(http, renewed)).StatusCode);
         if (lab)
         {
-            if (reviewed) await CheckReviewsAsync(http, renewed, code!);
+            if (native) await CheckNativeAsync(http, renewed);
+            else if (reviewed) await CheckReviewsAsync(http, renewed, code!);
             await CheckGreenMailAsync(app, http, renewed, schemas);
             return;
         }
@@ -296,6 +307,51 @@ public sealed class PublicProfileTests
             foreach (var field in value.EnumerateObject())
                 Validate(field.Value, shape.GetProperty("properties").GetProperty(field.Name));
         }
+    }
+
+    private static async Task CheckNativeAsync(HttpClient http, string access)
+    {
+        async Task<JsonElement> Call(string name, object args, bool error = false)
+        {
+            var raw = await (await Rpc(http, access, name, args: args)).Content.ReadAsStringAsync();
+            var result = Result(raw);
+            Assert.AreEqual(error, result.TryGetProperty("isError", out var flag) && flag.GetBoolean(), raw);
+            if (result.TryGetProperty("structuredContent", out var data)) return data;
+            var text = result.GetProperty("content")[0].GetProperty("text");
+            return error ? text : JsonSerializer.Deserialize<JsonElement>(text.GetString()!);
+        }
+
+        using var pit = new HttpClient { BaseAddress = new Uri("http://mailpit:8025/api/v1/") };
+        async Task<int> Count() => (await pit.GetFromJsonAsync<JsonElement>("messages")).GetProperty("messages").GetArrayLength();
+        var before = await Count();
+        var to = new[] { "sink@local.test" };
+        await Call("send_email", new { accountId = "", to, subject = "Blocked" }, true);
+        await Call("send_email", new { accountId = "shared", to, subject = "Blocked" }, true);
+        Assert.AreEqual(before, await Count());
+        var sent = await Call("send_email", new { accountId = "own", to, subject = "Native", body = "Test" });
+        Assert.IsTrue(sent.GetProperty("success").GetBoolean());
+        var original = (await Call("get_emails", new { accountId = "own" })).GetProperty("emails")[0].GetProperty("id");
+        foreach (var kind in new[] { "reply", "forward" })
+        {
+            var draft = await Call("create_response_draft", new { accountId = "own", emailId = original, kind, to, body = "Test" });
+            var send = new { accountId = "own", draftId = draft.GetProperty("draftId") };
+            var result = await Call("send_draft", send);
+            Assert.IsTrue(result.GetProperty("success").GetBoolean());
+            Assert.IsFalse(result.TryGetProperty("reviewUrl", out _));
+            await Call("send_draft", send, true);
+        }
+        Assert.AreEqual(before + 3, await Count());
+
+        var calendarId = (await Call("list_calendars", new { accountId = "digest" }))
+            .GetProperty("calendars")[0].GetProperty("id").GetString();
+        var created = await Call("create_event", new { accountId = "digest", calendarId,
+            subject = "Native demo", start = "2026-12-20T13:00:00", end = "2026-12-20T14:00:00", timeZone = "UTC" });
+        Assert.IsTrue(created.GetProperty("saved").GetBoolean());
+        var eventId = created.GetProperty("eventId").GetString();
+        var edited = await Call("update_event", new { accountId = "digest", calendarId, eventId, subject = "Native revised" });
+        Assert.IsTrue(edited.GetProperty("saved").GetBoolean());
+        var saved = await Call("get_calendar_event_details", new { accountId = "digest", calendarId, eventId, timeZone = "UTC" });
+        Assert.AreEqual("Native revised", saved.GetProperty("subject").GetString());
     }
 
     private static async Task CheckReviewsAsync(HttpClient http, string access, string code)
@@ -437,7 +493,7 @@ public sealed class PublicProfileTests
         Assert.ThrowsExactly<InvalidOperationException>(() => PublicProfile.Load(config, false));
         foreach (var (key, value) in new Dictionary<string, string>
         {
-            ["PublicProfile:ReviewedWrites"] = "true",
+            ["PublicProfile:NativeWrites"] = "true", ["PublicProfile:ReviewedWrites"] = "true",
             ["PublicProfile:Proxy"] = "", ["PublicProfile:AdminProxy"] = "192.0.2.1",
             ["Adjutant:ExternalBaseUrl"] = "http://example.test", ["AdminAuth:AllowTokenLogin"] = "true",
             ["AdminAuth:AllowedEmails:0"] = "@example.com", ["AdminAuth:Providers:google:ClientSecret"] = "",

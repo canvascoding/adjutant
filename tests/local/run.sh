@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Avoid AppleDouble ._*.cs entries in tar streams from macOS.
+export COPYFILE_DISABLE=1
 cd "$(dirname "$0")/../.."
 if [[ ${1:-} != --e2e-only ]]; then
   git ls-files -co --exclude-standard -z -- src Directory.Build.props adjutant.slnx |
@@ -60,5 +62,5 @@ if [[ ${1:-} != --e2e-only || ${GREENMAIL_OAUTH:-0} == 1 ]]; then
       -v emailmcp-test-nuget:/root/.nuget/packages -w /tmp/source \
       -v "$LAB_DIR/tls/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem -e EMAILMCP_GREENMAIL=1 \
       mcr.microsoft.com/dotnet/sdk:10.0 sh -ec 'tar xf - && dotnet test src/Adjutant.Tests -c Release -p:NuGetAudit=false --filter FullyQualifiedName~PublicProfileTests.Consent'
-  echo 'PASS public OAuth, GreenMail, reviewed SMTP and CalDAV writes, stale ETag, original file, replay and disconnect'
+  echo 'PASS public OAuth, GreenMail, direct and reviewed SMTP and CalDAV writes, stale ETag, original file, replay and disconnect'
 fi

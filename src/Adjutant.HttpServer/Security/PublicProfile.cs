@@ -13,6 +13,11 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
     private static readonly object PrivatePeer = new();
     internal static bool IsPrivate(HttpContext? context) => context?.Items[PrivatePeer] is true;
     internal bool ReviewedWrites { get; init; }
+    internal bool NativeWrites { get; init; }
+    internal const string NativeGrant = "chatgpt-direct-v1";
+    internal bool IsNative(System.Security.Claims.ClaimsPrincipal? principal) =>
+        NativeWrites && principal?.FindFirst(AuthorizationEndpoint.ProfileClaim)?.Value == NativeGrant;
+    internal bool CanWrite(System.Security.Claims.ClaimsPrincipal? principal) => IsNative(principal) || IsReviewed(principal);
     internal const string ReviewedGrant = "reviewed-v1";
     internal string ReadGrant => Export ? "read-export" : "read";
     internal bool IsReviewed(System.Security.Claims.ClaimsPrincipal? principal) =>
@@ -59,10 +64,13 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
         if (admin?.MapToIPv6().Equals(proxy.MapToIPv6()) == true)
             throw new InvalidOperationException("AdminProxy must be a separate private gateway.");
         var writes = config.GetValue<bool>("PublicProfile:ReviewedWrites");
+        var native = config.GetValue<bool>("PublicProfile:NativeWrites");
+        if (native && !writes)
+            throw new InvalidOperationException("NativeWrites requires the secured ReviewedWrites profile.");
         if (writes && adminOrigin is null)
             throw new InvalidOperationException("Reviewed writes require a private Tailscale console.");
         return new(origin, proxy, admin, config.GetValue<bool>("PublicProfile:AllowAttachmentExport"))
-            { Local = local, AdminOrigin = adminOrigin, ReviewedWrites = writes };
+            { Local = local, AdminOrigin = adminOrigin, ReviewedWrites = writes, NativeWrites = native };
     }
 
     internal static void Configure(WebApplication app, PublicProfile? profile)

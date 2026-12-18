@@ -139,12 +139,29 @@
                     </fieldset>
                     @if (HttpContext.RequestServices.GetService<PublicProfile>()?.ReviewedWrites == true)
                     {
-                        <label class="form-check">
-                            <input type="checkbox" name="reviewedWrites" value="yes" />
-                            Zusätzlich Entwürfe erstellen und bearbeiten, antworten, weiterleiten und Dateien übertragen
-                            (einschließlich einmaliger Downloadlinks). Versand und CalDAV-Änderungen nur nach
-                            Einzelfreigabe über Tailscale. Die Kontorechte gelten weiterhin. Keine Löschwerkzeuge.
-                        </label>
+                        <fieldset class="mb-3">
+                            <legend class="fs-6 fw-semibold">Berechtigungen für die ausgewählten Konten</legend>
+                            <label class="d-block mb-2">
+                                <input type="radio" name="reviewedWrites" value="read" checked />
+                                Nur lesen
+                            </label>
+                            <label class="d-block mb-2">
+                                <input type="radio" name="reviewedWrites" value="yes" />
+                                Versand und Kalenderänderungen einzeln über Tailscale freigeben
+                            </label>
+                            @if (HttpContext.RequestServices.GetRequiredService<PublicProfile>().NativeWrites)
+                            {
+                                <label class="d-block mb-2">
+                                    <input type="radio" name="reviewedWrites" value="direct-v1" />
+                                    <strong>Direkt über ChatGPT senden und Termine anlegen oder ändern</strong>
+                                    – ohne zusätzliche Serverfreigabe. Je nach ChatGPT-Einstellung auch ohne Rückfrage.
+                                    Kalendereinladungen können versendet werden.
+                                </label>
+                            }
+                            <small>Beide Schreiboptionen erlauben auch das sofortige Erstellen und Ändern von
+                                Entwürfen, Antworten, Weiterleitungen und Dateiübertragungen einschließlich
+                                einmaliger Downloadlinks. Die Kontorechte gelten weiterhin. Keine Löschwerkzeuge.</small>
+                        </fieldset>
                     }
                     <div class="d-flex gap-2">
                         <button type="submit" class="btn btn-primary flex-fill"

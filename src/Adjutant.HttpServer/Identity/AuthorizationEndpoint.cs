@@ -135,8 +135,12 @@ internal static class AuthorizationEndpoint
 
         var identity = new ClaimsIdentity(TokenValidationParameters.DefaultAuthenticationType, Claims.Name, Claims.Role);
         if (profile is not null)
-            identity.SetClaim(ProfileClaim, profile.ReviewedWrites && http.Request.Form["reviewedWrites"] == "yes"
-                ? PublicProfile.ReviewedGrant : profile.ReadGrant);
+            identity.SetClaim(ProfileClaim, http.Request.Form["reviewedWrites"].ToString() switch
+            {
+                "direct-v1" when profile.NativeWrites => PublicProfile.NativeGrant,
+                "yes" when profile.ReviewedWrites => PublicProfile.ReviewedGrant,
+                _ => profile.ReadGrant
+            });
         identity.SetClaim(Claims.Subject, subject)
             .SetClaim(Claims.Name, user.FindFirstValue(ClaimTypes.Name) ?? subject)
             .SetClaim(ProviderClaim, provider);
