@@ -23,6 +23,12 @@ internal sealed class ChatGptFiles : IDisposable
         [property: JsonPropertyName("file_name")] string FileName = "",
         [property: JsonPropertyName("mime_type")] string MimeType = "");
 
+    // Exact services observed on native ChatGPT uploads. Azure Blob is multi-tenant.
+    private const string WebBlob = "oaisdmntprnortheu.blob.core.windows.net";
+    private const string PluginCdn = "sdmntprnortheu.oaiusercontent.com";
+    internal static HashSet<string> DownloadHosts(string[]? configured) =>
+        new(configured ?? ["files.oaiusercontent.com", WebBlob, PluginCdn], StringComparer.OrdinalIgnoreCase);
+
     private readonly HashSet<string> _hosts;
     private readonly HttpClient _client;
     private readonly SemaphoreSlim _slots = new(4);
@@ -34,8 +40,7 @@ internal sealed class ChatGptFiles : IDisposable
     {
         _store = store;
         _limit = options.Value.MaxBytesPerAttachment;
-        _hosts = new(configuration.GetSection("ChatGptFiles:AllowedHosts").Get<string[]>()
-            ?? ["files.oaiusercontent.com"], StringComparer.OrdinalIgnoreCase);
+        _hosts = DownloadHosts(configuration.GetSection("ChatGptFiles:AllowedHosts").Get<string[]>());
 
         // Never inherit the IMAP/DAV private network exceptions. The isolated test stack
         // explicitly opts in to a reserved .test name with its own local certificate.
@@ -79,11 +84,15 @@ internal sealed class ChatGptFiles : IDisposable
             uri.HostNameType != UriHostNameType.Dns)
             throw new McpException(rejected + "Unsafe URL components.");
         if (!hosts.Contains(uri.IdnHost))
+            throw new McpException(rejected + "Host not enabled.");
+        if (uri.IdnHost is WebBlob or PluginCdn)
         {
-            // Staging probe: return only short, non-clickable DNS labels to the authenticated caller.
-            var labels = uri.IdnHost.Split('.').TakeLast(6).Select(label =>
-                label.Length <= 32 && label.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? label : "[redacted]");
-            throw new McpException(rejected + "Host not enabled. DNS labels: " + string.Join(" / ", labels));
+            // Require a signed file URL. The storage service authenticates the signature and expiry.
+            // Inspect the query without reconstructing the URI or changing its signed bytes.
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+            if (uri.AbsolutePath == "/" || !query.TryGetValue("sig", out var sig) || sig.Count != 1 || string.IsNullOrWhiteSpace(sig[0]) ||
+                !query.TryGetValue("se", out var expiry) || expiry.Count != 1 || string.IsNullOrWhiteSpace(expiry[0]))
+                throw new McpException(rejected + "Expected a temporary signed file link.");
         }
         return uri;
     }
