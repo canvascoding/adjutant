@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ ${1:-} != --e2e-only ]]; then
+  git ls-files -co --exclude-standard -z -- src Directory.Build.props adjutant.slnx |
+    tar -cf - --null -T - |
+    docker run --rm -i -v emailmcp-test-nuget:/root/.nuget/packages -w /tmp/source \
+      mcr.microsoft.com/dotnet/sdk:10.0 sh -ec 'tar xf - && dotnet test adjutant.slnx -c Release'
+fi
+LAB_DIR=$(mktemp -d)
+export LAB_DIR
+export LAB_ADMIN=$(openssl rand -hex 32)
+export LAB_KEY=$(openssl rand -hex 32)
+compose() { docker compose -p "emailmcp-lab-$$" -f docker-compose.test.yml "$@"; }
+cleanup() {
+  compose down -v --timeout 2 --rmi local
+  rm "$LAB_DIR/appsettings.json" "$LAB_DIR/tls/key.pem" "$LAB_DIR/tls/cert.pem"
+  rmdir "$LAB_DIR/tls" "$LAB_DIR"
+}
+trap cleanup EXIT
+mkdir "$LAB_DIR/tls"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=imaps \
+  -addext 'subjectAltName=DNS:imaps,DNS:mailpit,DNS:radicale' \
+  -keyout "$LAB_DIR/tls/key.pem" -out "$LAB_DIR/tls/cert.pem" 2>/dev/null
+chmod 644 "$LAB_DIR"/tls/*.pem
+python3 - "$LAB_DIR/appsettings.json" <<'PY'
+import json, secrets, sys
+accounts = []
+for name in ["alice", "bob"]:
+    config = dict(username=name, password=secrets.token_hex(16), senderAddress=name+"@local.test",
+                  imapHost="imaps", imapPort="993", smtpHost="mailpit", smtpPort="1025",
+                  sentFolder="Sent", draftsFolder="Drafts")
+    accounts.append(dict(Id=name, Provider="imap", DisplayName=name, Enabled=True, ProviderConfig=config))
+accounts.append(dict(Id="calendar", Provider="dav", DisplayName="Local calendar", Enabled=True,
+                     ProviderConfig=dict(username="alice", password=secrets.token_hex(16),
+                                         caldavUrl="https://radicale:5232/")))
+with open(sys.argv[1], "w") as out:
+    json.dump(dict(Adjutant=dict(Accounts=accounts, Network=dict(
+        AllowedPrivateHosts=["imaps","mailpit","radicale"]))), out)
+PY
+compose up --build -d --wait --wait-timeout 60
+compose run --rm --no-deps check

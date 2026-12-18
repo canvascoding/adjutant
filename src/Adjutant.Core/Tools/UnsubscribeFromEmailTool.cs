@@ -18,9 +18,10 @@ public sealed class UnsubscribeFromEmailTool(
     [FromKeyedServices(McpAccountRegistry.ServiceKey)] IAccountRegistry accountRegistry,
     IProviderServiceFactory providerFactory,
     UnsubscribeExecutor unsubscribeExecutor,
-    ILogger<UnsubscribeFromEmailTool> logger)
+    ILogger<UnsubscribeFromEmailTool> logger,
+    Security.MailApprovals? approvals = null)
 {
-    [McpServerTool, Description("Unsubscribe from an email mailing list using List-Unsubscribe headers (RFC 2369/8058). Supports one-click POST, returning HTTPS link, or sending mailto unsubscribe.")]
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("Unsubscribe from an email mailing list using List-Unsubscribe headers (RFC 2369/8058). Supports one-click POST, returning HTTPS link, or sending mailto unsubscribe.")]
     public async Task<string> UnsubscribeFromEmail(
         [Description("Account ID that owns the email. Obtain from the accountId field returned by get_emails or search_emails.")] string accountId,
         [Description("Email message ID. Obtain from the id field returned by get_emails or search_emails.")] string emailId,
@@ -142,6 +143,8 @@ public sealed class UnsubscribeFromEmailTool(
         Models.AccountInfo account,
         IProviderService provider)
     {
+        if (approvals is not null)
+            throw new McpException("Mailto unsubscribe requires a separately reviewed draft.");
         if (info.MailtoUrl == null)
         {
             return new Models.UnsubscribeResult

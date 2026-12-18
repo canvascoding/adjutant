@@ -15,9 +15,10 @@ namespace Adjutant.Core.Tools;
 [McpServerToolType]
 public sealed class ListAccountsTool(
     [FromKeyedServices(McpAccountRegistry.ServiceKey)] IAccountRegistry accountRegistry,
-    ILogger<ListAccountsTool> logger)
+    ILogger<ListAccountsTool> logger,
+    Security.MailApprovals? approvals = null)
 {
-    [McpServerTool, Description("List the enabled accounts with their capabilities and permissions. Disabled accounts are left out unless includeDisabled is true; they are never queried by tools that fan out over all accounts. Returns accountId, provider, displayName, domains, enabled, capabilities (calendar, email, contacts), and permissions (emailRead, emailDraft, emailSend, calendarRead, calendarWrite, contactsRead, contactsWrite) for each. Permissions are what the account actually allows — a false value means every tool needing it will be refused for that account, so pick an account whose permissions cover the operation. Use the accountId values when calling other tools to scope operations to a specific account. An account with emailDraft true and emailSend false wants drafts for the user to review (create_draft, create_response_draft) instead of send_email.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true), Description("List the enabled accounts with their capabilities and permissions. Disabled accounts are left out unless includeDisabled is true; they are never queried by tools that fan out over all accounts. Returns accountId, provider, displayName, domains, enabled, capabilities (calendar, email, contacts), and permissions (emailRead, emailDraft, emailSend, calendarRead, calendarWrite, contactsRead, contactsWrite) for each. Permissions are what the account actually allows — a false value means every tool needing it will be refused for that account, so pick an account whose permissions cover the operation. Use the accountId values when calling other tools to scope operations to a specific account. An account with emailDraft true and emailSend false wants drafts for the user to review (create_draft, create_response_draft) instead of send_email.")]
     public async Task<string> ListAccounts(
         [Description("Also list disabled accounts (default false), e.g. to explain why an account the user expects is missing. Each entry's enabled field tells them apart, and its status field says why an account is off: disabled (by its owner), disabledByAdministrator, providerUnavailable or ownerDisabled.")] bool includeDisabled = false)
     {
@@ -37,13 +38,14 @@ public sealed class ListAccountsTool(
                 {
                     accountId = a.Id,
                     provider = a.Provider,
+                    senderAddress = Sender(a),
                     displayName = a.DisplayName,
                     domains = a.Domains,
                     enabled = AccountActivity.IsActive(a),
                     status = AccountActivity.Describe(AccountActivity.Check(a)),
                     capabilities = AccountCapabilities.GetCapabilities(a)
-                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly }),
-                    permissions = Describe(AccountCapabilities.GetEffectivePermissions(a))
+                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly || (approvals is not null && c.Name == "calendar") }),
+                    permissions = Describe(AccountCapabilities.GetEffectivePermissions(a), a)
                 })
             };
 
@@ -59,16 +61,20 @@ public sealed class ListAccountsTool(
         }
     }
 
-    /// <summary>
-    /// Projects effective permissions into the camelCase shape the tool documents.
-    /// </summary>
-    private static object Describe(AccountPermissions permissions) => new
+    private static string? Sender(AccountInfo account)
+    {
+        if (account.Provider.ToLowerInvariant() is not ("imap" or "imap-smtp")) return null;
+        var address = Providers.ImapProviderService.SenderAddress(account);
+        return address.Contains('@') ? address : null;
+    }
+
+    private object Describe(AccountPermissions permissions, AccountInfo account) => new
     {
         emailRead = permissions.EmailRead,
         emailDraft = permissions.EmailDraft,
-        emailSend = permissions.EmailSend,
+        emailSend = permissions.EmailSend && (approvals is null || Sender(account) is not null),
         calendarRead = permissions.CalendarRead,
-        calendarWrite = permissions.CalendarWrite,
+        calendarWrite = permissions.CalendarWrite && approvals is null,
         contactsRead = permissions.ContactsRead,
         contactsWrite = permissions.ContactsWrite
     };

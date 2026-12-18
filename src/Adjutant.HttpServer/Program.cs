@@ -124,6 +124,7 @@ public class Program
             builder.Configuration.GetSection("AdminAuth"));
 
         // Add Adjutant core services (providers, tools, account registry)
+        builder.Services.AddSingleton<MailApprovals>();
         builder.Services.AddSingleton<HttpMcpCallerContextAccessor>();
         builder.Services.AddSingleton<IMcpCallerContextAccessor>(sp => sp.GetRequiredService<HttpMcpCallerContextAccessor>());
         // A disabled user's accounts stop for MCP tools too (AccountActivity).
@@ -225,7 +226,19 @@ public class Program
         // Configure MCP server with HTTP/SSE transport and register tools
         var requireMcpCredential = builder.Configuration.GetValue("Adjutant:Mcp:RequireApiKey", true);
         builder.Services
-            .AddMcpServer(AdjutantServerOptions.Configure)
+            .AddMcpServer(options =>
+            {
+                AdjutantServerOptions.Configure(options);
+                options.ServerInstructions += """
+
+                    HTTP safety rules override the general guides and prompts:
+                    Calendar access is read-only. Never send directly. Select the user's explicit
+                    sender from list_accounts and use create_draft or create_response_draft.
+                    Only IMAP drafts support delivery. Call send_draft to obtain a review path.
+                    Show it to the user on this server's origin. Never approve on their behalf.
+                    Retry with the identical accountId and draftId only after human approval.
+                    """;
+            })
             // Stateless: no tool needs server-to-client requests or session state, and the API
             // key is checked on every request. (SDK 2.x default; stated so a default flip is visible.)
             .WithHttpTransport(options => options.Stateless = true)
@@ -236,7 +249,7 @@ public class Program
             .WithTools<Adjutant.Core.Tools.GetEmailAttachmentTool>()
             .WithTools<AttachmentLinkTool>()
             .WithTools<Adjutant.Core.Tools.SearchEmailsTool>()
-            .WithTools<Adjutant.Core.Tools.SendEmailTool>()
+            .WithTools<Adjutant.Core.Tools.ReviewedMailTool>()
             .WithTools<Adjutant.Core.Tools.EmailDraftTools>()
             .WithTools<Adjutant.Core.Tools.DeleteEmailTool>()
             .WithTools<Adjutant.Core.Tools.MarkEmailAsReadTool>()
@@ -248,13 +261,10 @@ public class Program
             .WithTools<Adjutant.Core.Tools.ListCalendarsTool>()
             .WithTools<Adjutant.Core.Tools.GetCalendarEventsTool>()
             .WithTools<Adjutant.Core.Tools.GetCalendarEventDetailsTool>()
-            .WithTools<Adjutant.Core.Tools.CreateEventTool>()
+            // Even editing or deleting a meeting may notify attendees. Keep HTTP calendars read-only.
             .WithTools<Adjutant.Core.Tools.FindAvailableTimesTool>()
-            .WithTools<Adjutant.Core.Tools.DeleteEventTool>()
-            .WithTools<Adjutant.Core.Tools.RespondToEventTool>()
             .WithTools<Adjutant.Core.Tools.GetUnsubscribeInfoTool>()
             .WithTools<Adjutant.Core.Tools.UnsubscribeFromEmailTool>()
-            .WithTools<Adjutant.Core.Tools.UpdateEventTool>()
             .WithTools<Adjutant.Core.Tools.GetContactsTool>()
             .WithTools<Adjutant.Core.Tools.SearchContactsTool>()
             .WithTools<Adjutant.Core.Tools.GetContactDetailsTool>()
@@ -346,6 +356,7 @@ public class Program
 
         // Map admin API endpoints
         app.MapAdminEndpoints();
+        app.MapMailReview();
 
         // Map admin Blazor auth endpoints (login/logout)
         app.MapAdminAuthEndpoints();

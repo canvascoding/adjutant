@@ -25,7 +25,7 @@ public sealed class AttachmentLinkTool(
     IOptions<AttachmentStoreOptions> storeOptions,
     ILogger<AttachmentLinkTool> logger)
 {
-    [McpServerTool, Description(
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description(
         "Get a single-use URL to upload one local file into the attachment store, for send_email. " +
         "Use it when the file is on the agent's disk: run the returned curl command (multipart/form-data, one part named 'file'), " +
         "no credential needed. The response is JSON with an attachmentId; pass it to send_email as { \"attachmentId\": ... }. " +
@@ -45,7 +45,7 @@ public sealed class AttachmentLinkTool(
         });
     }
 
-    [McpServerTool, Description(
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description(
         "Get a single-use URL to download the bytes of a stored attachment to the agent's disk, with no size cap from tool results. " +
         "attachmentId is a server-store ID: from get_email_attachment (mode 'stash') or from an upload. " +
         "Run the returned curl command; no credential needed. The attachment stays in the store (send_email can still use it). " +

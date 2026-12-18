@@ -42,7 +42,7 @@ public sealed partial class GetContextualEmailSummaryTool(
         ["Social/Personal"] = ["birthday", "congratulations", "welcome", "farewell", "party", "lunch", "coffee"]
     };
 
-    [McpServerTool(Name = "get_contextual_email_summary"), 
+    [McpServerTool(Name = "get_contextual_email_summary", ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true),
      Description("Get a contextual, topic-grouped summary of emails across all accounts with persona detection and account mismatch analysis. Returns clustered results showing which topics span which accounts, identifies emails that may have been sent to the wrong account, and provides context about which 'persona' senders are addressing.")]
     public async Task<string> GetContextualEmailSummary(
         [Description("Topic keywords to focus on, comma-separated (e.g. 'invoice, budget'). If omitted, analyzes all recent emails across built-in topic categories.")] string? topics = null,

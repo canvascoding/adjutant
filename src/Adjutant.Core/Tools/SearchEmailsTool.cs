@@ -18,7 +18,7 @@ public sealed class SearchEmailsTool(
     IProviderServiceFactory providerFactory,
     ILogger<SearchEmailsTool> logger)
 {
-    [McpServerTool, Description("Search emails by keyword across one or all accounts. Returns id, accountId, subject, from, receivedDateTime, isRead, hasAttachments, isDraft, draftId (the id the draft tools take; null unless isDraft). Use get_email_details for full body content.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Search emails by keyword across one or all accounts. Returns id, accountId, subject, from, receivedDateTime, isRead, hasAttachments, isDraft, draftId (the id the draft tools take; null unless isDraft). Use get_email_details for full body content.")]
     public async Task<string> SearchEmails(
         [Description("Full-text search query (searches subject and body). Supports keywords, sender addresses, and phrases.")] string query,
         [Description("Account ID to search, or omit for all accounts. Obtain from list_accounts.")] string? accountId = null,

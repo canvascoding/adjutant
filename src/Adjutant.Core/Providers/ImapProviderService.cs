@@ -58,18 +58,21 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
     // reuse it across calls, and dispose it gracefully. A per-account gate
     // serializes access because a single ImapClient can only run one command at a time.
     private readonly ConcurrentDictionary<string, PooledImapConnection> _imapConnections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly MailApprovals? _approvals;
     private volatile bool _disposed;
 
     public ImapProviderService(
         IAccountRegistry accountRegistry,
         PasswordProtector passwordProtector,
         IOptionsMonitor<AdjutantConfiguration> configuration,
-        ILogger<ImapProviderService> logger)
+        ILogger<ImapProviderService> logger,
+        MailApprovals? approvals = null)
     {
         _accountRegistry = accountRegistry;
         _passwordProtector = passwordProtector;
         _configuration = configuration;
         _logger = logger;
+        _approvals = approvals;
         OpenImap = OpenImapAsync;
         accountRegistry.OnAccountChanged(Invalidate);
     }
@@ -83,6 +86,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
     /// </summary>
     internal void Invalidate(string accountId)
     {
+        _approvals?.Invalidate(accountId);
         if (_disposed || !_imapConnections.TryRemove(accountId, out var conn))
             return;
 
@@ -192,6 +196,23 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             d.TryGetValue(key, out var v) && int.TryParse(v, out var n) && n > 0 ? n : fallback;
     }
 
+    public static string SenderAddress(AccountInfo account)
+    {
+        var config = account.ProviderConfig;
+        return !string.IsNullOrWhiteSpace(config.GetValueOrDefault("senderAddress"))
+            ? config["senderAddress"].Trim()
+            : config.GetValueOrDefault("username", "").Trim();
+    }
+
+    private static MailboxAddress Sender(AccountInfo account)
+    {
+        var address = SenderAddress(account);
+        if (!MailboxAddress.TryParse(address, out var mailbox) || !address.Contains('@') ||
+            mailbox.Address != address || address.Any(char.IsControl))
+            throw new ProviderOperationException("Configure a valid senderAddress for this account.");
+        return mailbox;
+    }
+
     private async Task<ImapClient> OpenImapAsync(ImapAccountConfig cfg, CancellationToken ct)
     {
         var client = new ImapClient();
@@ -237,7 +258,8 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             host, port, _configuration.CurrentValue.Network.AllowedPrivateHosts, ct, timeout, _logger);
         try
         {
-            await client.ConnectAsync(socket, host, port, SecureSocketOptions.Auto, ct);
+            var security = port is 993 or 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
+            await client.ConnectAsync(socket, host, port, security, ct);
         }
         catch
         {
@@ -575,7 +597,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
         var cfg = await ResolveConfigAsync(accountId);
 
         var message = new MimeMessage();
-        message.From.Add(MailboxAddress.Parse(cfg.Username));
+        message.From.Add(Sender(cfg.Account));
         foreach (var addr in SplitAddresses(to))
             message.To.Add(MailboxAddress.Parse(addr));
         if (cc is { Count: > 0 })
@@ -619,6 +641,8 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             { Text = body };
         }
 
+        if (_approvals is not null)
+            throw new ProviderOperationException("Direct sending is disabled. Create and review a draft.");
         await SendAndFileAsync(cfg, message, cancellationToken);
         return message.MessageId ?? string.Empty;
     }
@@ -752,6 +776,8 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
         var summary = (await drafts.FetchAsync(new[] { id }, MessageSummaryItems.Flags | MessageSummaryItems.UniqueId, ct))
             .FirstOrDefault()
             ?? throw new ProviderOperationException($"Draft '{draftId}' was not found.");
+        if (summary.Flags?.HasFlag(MessageFlags.Deleted) == true)
+            throw new NotADraftException(draftId);
         var message = await drafts.GetMessageAsync(id, ct);
 
         return new LoadedDraft(drafts, id, message,
@@ -771,7 +797,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
         string accountId, DraftContent draft, CancellationToken cancellationToken = default)
     {
         var cfg = await ResolveConfigAsync(accountId);
-        var message = DraftMimeBuilder.CreateNew(draft, MailboxAddress.Parse(cfg.Username));
+        var message = DraftMimeBuilder.CreateNew(draft, Sender(cfg.Account));
 
         var id = await WithImapAsync(cfg, async client =>
         {
@@ -796,8 +822,9 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             EnsureUidValidity(source, uidValidity, accountId, folderName);
             var original = await source.GetMessageAsync(new UniqueId(uid), cancellationToken);
 
+            var sender = Sender(cfg.Account);
             var message = DraftMimeBuilder.CreateResponse(
-                original, kind, draft, cfg.Username, includeOriginalAttachments, MailboxAddress.Parse(cfg.Username));
+                original, kind, draft, sender.Address, includeOriginalAttachments, sender);
 
             var drafts = await ResolveDraftsFolderAsync(client, cfg, cancellationToken);
             await drafts.OpenAsync(FolderAccess.ReadWrite, cancellationToken);
@@ -821,6 +848,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             // IMAP messages are immutable: append the new version (keeping the old one's
             // keywords, such as the marker), then remove the old one. The id changes.
             var newId = await AppendDraftAsync(loaded.Folder, loaded.Message, loaded.Keywords, cancellationToken);
+            _approvals?.Invalidate(cfg.AccountId, draftId);
             await RemoveAsync(client, loaded.Folder, loaded.Uid, cancellationToken);
             return (newId, !string.IsNullOrEmpty(loaded.Message.InReplyTo));
         }, cancellationToken);
@@ -835,6 +863,7 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
         await WithImapAsync(cfg, async client =>
         {
             var loaded = await LoadDraftAsync(client, cfg, draftId, cancellationToken);
+            _approvals?.Invalidate(cfg.AccountId, draftId);
             await RemoveAsync(client, loaded.Folder, loaded.Uid, cancellationToken);
         }, cancellationToken);
     }
@@ -853,8 +882,9 @@ public class ImapProviderService : IImapProviderService, IAsyncDisposable, IDisp
             throw new ProviderOperationException(
                 $"Draft '{draftId}' has no recipients. Add them with update_draft before sending.");
         if (message.From.Count == 0)
-            message.From.Add(MailboxAddress.Parse(cfg.Username));
+            message.From.Add(Sender(cfg.Account));
 
+        _approvals?.Require(cfg.Account, draftId, Sender(cfg.Account), message);
         await SendAndFileAsync(cfg, message, cancellationToken);
 
         // The message went out; a draft left behind would invite a second send.

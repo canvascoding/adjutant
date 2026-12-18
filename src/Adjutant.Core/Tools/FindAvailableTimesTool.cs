@@ -24,7 +24,7 @@ public sealed class FindAvailableTimesTool(
     /// </summary>
     internal const int MaxOwnEvents = 1000;
 
-    [McpServerTool, Description("Find available meeting times on an on-prem Exchange calendar. Checks the account's own events and, when supplied, the free/busy of attendee email addresses. Returns candidate slots during working hours.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Find available meeting times on an on-prem Exchange calendar. Checks the account's own events and, when supplied, the free/busy of attendee email addresses. Returns candidate slots during working hours.")]
     public async Task<string> FindAvailableTimes(
         [Description("IANA timezone, e.g. Europe/Moscow.")] string timeZone,
         [Description("First local date, yyyy-MM-dd. Defaults to today.")] DateTime? startDate = null,

@@ -18,7 +18,7 @@ public sealed class UpdateEventTool(
     IProviderServiceFactory providerFactory,
     ILogger<UpdateEventTool> logger)
 {
-    [McpServerTool, Description("Update an existing calendar event: title, time, location, description, attendees or recurrence. Pass only what changes. Always pass the timeZone parameter using the user's local IANA timezone (e.g. `America/Chicago`, `America/New_York`, `Europe/London`) when updating start/end times or recurrence so the event stays at the correct local time. The result's `notifications` says whether attendees were sent the update.")]
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("Update an existing calendar event: title, time, location, description, attendees or recurrence. Pass only what changes. Always pass the timeZone parameter using the user's local IANA timezone (e.g. `America/Chicago`, `America/New_York`, `Europe/London`) when updating start/end times or recurrence so the event stays at the correct local time. The result's `notifications` says whether attendees were sent the update.")]
     public async Task<string> UpdateEvent(
         [Description("Account ID that owns the event. Obtain from list_accounts.")] string accountId,
         [Description("Calendar ID that contains the event. Obtain from list_calendars.")] string calendarId,

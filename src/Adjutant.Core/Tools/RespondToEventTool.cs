@@ -17,7 +17,7 @@ public sealed class RespondToEventTool(
     IProviderServiceFactory providerFactory,
     ILogger<RespondToEventTool> logger)
 {
-    [McpServerTool, Description("Accept, tentatively accept, or decline a calendar event invitation. Always pass accountId — without it, the first configured account is used which may be wrong. Obtain eventId and accountId from get_calendar_events or get_calendar_event_details before calling this tool.")]
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("Accept, tentatively accept, or decline a calendar event invitation. Always pass accountId — without it, the first configured account is used which may be wrong. Obtain eventId and accountId from get_calendar_events or get_calendar_event_details before calling this tool.")]
     public async Task<string> RespondToEvent(
         [Description("Event ID to respond to. Must be obtained from get_calendar_events or get_calendar_event_details.")] string eventId,
         [Description("Response: 'accept', 'tentative', or 'decline'")] string response,

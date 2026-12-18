@@ -54,7 +54,7 @@ ENV ADJUTANT_CONFIG=/app/data
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
+    CMD ["bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3; read -r proto status rest <&3; test \"$status\" = 200"]
 
 # Expose MCP and admin ports
 EXPOSE 8080

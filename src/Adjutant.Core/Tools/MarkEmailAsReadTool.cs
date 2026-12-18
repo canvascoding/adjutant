@@ -18,7 +18,7 @@ public sealed class MarkEmailAsReadTool(
     IProviderServiceFactory providerFactory,
     ILogger<MarkEmailAsReadTool> logger)
 {
-    [McpServerTool, Description("Mark an email as read or unread")]
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = true), Description("Mark an email as read or unread")]
     public async Task<string> MarkEmailAsRead(
         [Description("Account ID that owns the email. Obtain from the accountId field returned by get_emails or search_emails.")] string accountId,
         [Description("Email message ID to mark. Obtain from the id field returned by get_emails or search_emails.")] string emailId,

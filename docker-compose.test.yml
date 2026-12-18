@@ -1,0 +1,50 @@
+services:
+  greenmail:
+    image: greenmail/standalone:2.1.3
+    environment:
+      GREENMAIL_OPTS: -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled
+  imaps:
+    image: python:3.13-alpine
+    command: python /tests/imaps.py
+    volumes:
+      - ./tests/local:/tests:ro
+      - ${LAB_DIR:?}/tls:/tls:ro
+  mailpit:
+    image: axllent/mailpit:v1.32.0
+    command: --smtp-auth-accept-any --smtp-require-starttls --smtp-tls-cert /tls/cert.pem --smtp-tls-key /tls/key.pem
+    volumes:
+      - ${LAB_DIR:?}/tls:/tls:ro
+  radicale:
+    image: tomsquest/docker-radicale@sha256:3685e7bc6315ac5efc59984c9a2f3b41b5db85d34dafaa933a7a6f25a5828d5d
+    entrypoint: /venv/bin/radicale
+    command: --config /config/config --server-ssl --server-certificate /tls/cert.pem --server-key /tls/key.pem
+    healthcheck:
+      disable: true
+    volumes:
+      - ${LAB_DIR:?}/tls:/tls:ro
+  app:
+    build: .
+    environment:
+      ADJUTANT_ADMIN_TOKEN: ${LAB_ADMIN:?}
+      ADJUTANT_MCP_KEY: ${LAB_KEY:?}
+      SSL_CERT_FILE: /cert.pem
+    volumes:
+      - ${LAB_DIR:?}/tls/cert.pem:/cert.pem:ro
+      - ${LAB_DIR:?}/appsettings.json:/app/data/appsettings.json:ro
+  check:
+    image: python:3.13-alpine
+    command: python -u /tests/check.py
+    environment:
+      LAB_ADMIN: ${LAB_ADMIN:?}
+      LAB_KEY: ${LAB_KEY:?}
+      SSL_CERT_FILE: /cert.pem
+    volumes:
+      - ./tests/local:/tests:ro
+      - ${LAB_DIR:?}/tls/cert.pem:/cert.pem:ro
+    profiles: [check]
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LAB_SUBNET:-10.232.231.0/28}

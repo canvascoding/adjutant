@@ -24,14 +24,15 @@ public sealed class EmailDraftTools(
     IProviderServiceFactory providerFactory,
     IAttachmentStore attachmentStore,
     IOptionsMonitor<AdjutantConfiguration> configuration,
-    ILogger<EmailDraftTools> logger)
+    ILogger<EmailDraftTools> logger,
+    Security.MailApprovals? approvals = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private const string AttachmentsDescription =
         "Optional file attachments as a JSON array, as for send_email. Each item sets EITHER \"attachmentId\" (from POST /attachments or get_email_attachment in stash mode) OR \"base64Content\" with \"name\". Total decoded payload must stay under 25 MB. Exchange (EWS) accounts do not support attachments.";
 
-    [McpServerTool(Name = "create_draft"), Description("Save a new email to the account's Drafts folder for the user to review, edit and send from their own mail client. Nothing is sent. Requires the emailDraft permission (see list_accounts) and an explicit accountId: the draft lands in that mailbox. Returns draftId (for update_draft, delete_draft and send_draft), emailId, webLink (a link that opens the draft in the provider's web client, null for IMAP; give it to the user) and threaded. Body and attachment rules match send_email.")]
+    [McpServerTool(Name = "create_draft", ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description("Save a new email to the account's Drafts folder for the user to review, edit and send from their own mail client. Nothing is sent. Requires the emailDraft permission (see list_accounts) and an explicit accountId: the draft lands in that mailbox. Returns draftId (for update_draft, delete_draft and send_draft), emailId, webLink (a link that opens the draft in the provider's web client, null for IMAP; give it to the user) and threaded. Body and attachment rules match send_email.")]
     public async Task<string> CreateDraft(
         [Description("Account to save the draft in. Required. Obtain from list_accounts.")] string accountId,
         [Description("Recipient email address(es), as a JSON array of strings.")] List<string> to,
@@ -84,7 +85,7 @@ public sealed class EmailDraftTools(
             provider => provider.CreateDraftAsync(account.Id, draft, CancellationToken.None));
     }
 
-    [McpServerTool(Name = "create_response_draft"), Description("Save a reply, reply-all or forward of an existing email as a draft, threaded with the original, for the user to review and send. Nothing is sent. body is only the new text: the provider adds the quoted original below it. For replies, recipients come from the original and 'to'/'cc' add more; for a forward, 'to' is required. Forwards keep the original's attachments unless includeOriginalAttachments is false. Requires the emailDraft and emailRead permissions and an explicit accountId (the account the original is in). Returns draftId, emailId, webLink (null for IMAP; give it to the user) and threaded (false when the draft could not be attached to the original's thread).")]
+    [McpServerTool(Name = "create_response_draft", ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description("Save a reply, reply-all or forward of an existing email as a draft, threaded with the original, for the user to review and send. Nothing is sent. body is only the new text: the provider adds the quoted original below it. For replies, recipients come from the original and 'to'/'cc' add more; for a forward, 'to' is required. Forwards keep the original's attachments unless includeOriginalAttachments is false. Requires the emailDraft and emailRead permissions and an explicit accountId (the account the original is in). Returns draftId, emailId, webLink (null for IMAP; give it to the user) and threaded (false when the draft could not be attached to the original's thread).")]
     public async Task<string> CreateResponseDraft(
         [Description("Account the original email is in; the draft is saved there. Required.")] string accountId,
         [Description("Id of the email to respond to, from get_emails or search_emails.")] string emailId,
@@ -133,7 +134,7 @@ public sealed class EmailDraftTools(
                 account.Id, emailId, responseKind, draft, includeOriginalAttachments, CancellationToken.None));
     }
 
-    [McpServerTool(Name = "update_draft"), Description("Change a draft: only the fields given are replaced, and a list (to, cc, bcc, attachments) replaces the whole list. Works on any draft in the account, including ones the user wrote; refuses an id that is not a draft. Requires the emailDraft permission and an explicit accountId. Returns the same shape as create_draft; on IMAP the draftId changes with every update, so use the returned one.")]
+    [McpServerTool(Name = "update_draft", ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("Change a draft: only the fields given are replaced, and a list (to, cc, bcc, attachments) replaces the whole list. Works on any draft in the account, including ones the user wrote; refuses an id that is not a draft. Requires the emailDraft permission and an explicit accountId. Returns the same shape as create_draft; on IMAP the draftId changes with every update, so use the returned one.")]
     public async Task<string> UpdateDraft(
         [Description("Account the draft is in. Required.")] string accountId,
         [Description("The draft's draftId, from create_draft, create_response_draft, or get_emails(folder: \"drafts\").")] string draftId,
@@ -183,7 +184,7 @@ public sealed class EmailDraftTools(
             provider => provider.UpdateDraftAsync(account.Id, draftId, changes, CancellationToken.None));
     }
 
-    [McpServerTool(Name = "delete_draft"), Description("Discard a draft. Works on any draft in the account, including ones the user wrote; refuses an id that is not a draft (use delete_email for other mail). Requires the emailDraft permission and an explicit accountId.")]
+    [McpServerTool(Name = "delete_draft", ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("Discard a draft. Works on any draft in the account, including ones the user wrote; refuses an id that is not a draft (use delete_email for other mail). Requires the emailDraft permission and an explicit accountId.")]
     public async Task<string> DeleteDraft(
         [Description("Account the draft is in. Required.")] string accountId,
         [Description("The draft's draftId.")] string draftId)
@@ -206,7 +207,7 @@ public sealed class EmailDraftTools(
         }
     }
 
-    [McpServerTool(Name = "send_draft"), Description("Send a draft exactly as it is stored now, including any edits the user made by hand. Requires the emailSend permission, like send_email, and an explicit accountId. Refuses an id that is not a draft and a draft with no recipients. Returns messageId and accountUsed, like send_email.")]
+    [McpServerTool(Name = "send_draft", ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false), Description("On HTTP, request review of an IMAP draft. Give the user the returned review path, then retry with the same IDs only after approval. Changes require new approval. Requires the emailSend permission, like send_email, and an explicit accountId. Refuses an id that is not a draft and a draft with no recipients. Returns messageId and accountUsed, like send_email.")]
     public async Task<string> SendDraft(
         [Description("Account the draft is in. Required.")] string accountId,
         [Description("The draft's draftId.")] string draftId)
@@ -219,6 +220,8 @@ public sealed class EmailDraftTools(
         try
         {
             var provider = providerFactory.GetProvider(account.Provider);
+            if (approvals is not null && provider is not Providers.ImapProviderService)
+                throw new McpException("Approved delivery is available only for IMAP drafts.");
             var messageId = await provider.SendDraftAsync(account.Id, draftId, MarkerName, CancellationToken.None);
             logger.LogInformation("Sent draft from account {AccountId}", account.Id);
             return JsonSerializer.Serialize(new { success = true, messageId, accountUsed = account.Id }, JsonOptions);

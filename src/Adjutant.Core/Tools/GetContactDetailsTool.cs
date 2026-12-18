@@ -18,7 +18,7 @@ public sealed class GetContactDetailsTool(
     IProviderServiceFactory providerFactory,
     ILogger<GetContactDetailsTool> logger)
 {
-    [McpServerTool, Description("Get full contact details including all fields for a specific contact")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Get full contact details including all fields for a specific contact")]
     public async Task<string> GetContactDetails(
         [Description("Account ID (required)")] string accountId,
         [Description("Contact ID (required)")] string contactId)

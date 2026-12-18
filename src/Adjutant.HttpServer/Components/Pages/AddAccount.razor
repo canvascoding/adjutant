@@ -132,6 +132,11 @@ else
                         <div class="form-text">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. Stored encrypted via ASP.NET DataProtection.</div>
                     </div>
                 </div>
+                <div class="mb-3">
+                    <label class="form-label">Sender address</label>
+                    <InputText class="form-control" @bind-Value="_model.SenderAddress" placeholder="sender@example.com" />
+                    <div class="form-text">Defaults to the login address. Use a separate account for each approved alias.</div>
+                </div>
                 <div class="row">
                     @if (!_model.IsSetByProvider("imapHost"))
                     {

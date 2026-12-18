@@ -47,6 +47,10 @@ public class AdminAuthMiddleware
         _adminTokens = adminTokens;
     }
 
+    private static string LoginPage(string path) => "/admin/ui/login" +
+        (path.StartsWith("/admin/ui/mail-review/", StringComparison.OrdinalIgnoreCase)
+            ? LocalReturnUrl.Query("returnUrl", path) : "");
+
     public async Task InvokeAsync(HttpContext context)
     {
         var path = context.Request.Path.Value ?? "";
@@ -90,7 +94,7 @@ public class AdminAuthMiddleware
             }
 
             // Redirect unauthenticated Blazor UI requests to login
-            context.Response.Redirect("/admin/ui/login");
+            context.Response.Redirect(LoginPage(path));
             return;
         }
 
@@ -126,7 +130,7 @@ public class AdminAuthMiddleware
                 return;
             }
 
-            context.Response.Redirect("/admin/ui/login");
+            context.Response.Redirect(LoginPage(path));
             return;
         }
 

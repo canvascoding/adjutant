@@ -17,7 +17,7 @@ public sealed class CreateContactTool(
     IProviderServiceFactory providerFactory,
     ILogger<CreateContactTool> logger)
 {
-    [McpServerTool, Description("Create a new contact in a specific account (requires explicit account selection or smart routing)")]
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description("Create a new contact in a specific account (requires explicit account selection or smart routing)")]
     public async Task<string> CreateContact(
         [Description("Contact display name")] string displayName,
         [Description("Specific account ID, or omit for smart routing")] string? accountId = null,

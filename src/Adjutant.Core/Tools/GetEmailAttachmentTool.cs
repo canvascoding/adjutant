@@ -27,7 +27,7 @@ public sealed class GetEmailAttachmentTool(
     // stash, which doesn't bloat the JSON tool result.
     private const long InlineSizeLimitBytes = 1L * 1024 * 1024;
 
-    [McpServerTool, Description(
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = false), Description(
         "Fetch the bytes of one attachment on a received email. Required: accountId, emailId, attachmentId — get them from get_email_details. Modes: 'stash' (default) puts the bytes into the server's attachment store and returns an attachmentId you immediately pass to send_email; bytes never round-trip through the agent. 'inline' returns base64Content directly, capped at 1 MB; use when the agent itself needs to read the content (e.g., to extract text from a PDF). The stash attachmentId is consumed by send_email and is also readable via HTTP GET /attachments/{id} on the HTTP server (returns raw bytes; useful when the file exceeds the 1 MB inline cap and the agent has HTTP access). To save the stashed bytes to the agent's disk without a credential (any size up to the store cap), call create_attachment_download_link on the HTTP server and run the curl command it returns.")]
     public async Task<string> GetEmailAttachment(
         [Description("Required. Account that owns the email.")] string accountId,

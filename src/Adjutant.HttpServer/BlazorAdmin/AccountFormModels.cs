@@ -164,6 +164,7 @@ public class CreateAccountFormModel : AccountFormBase, IExchangeAccountForm
     public string EmailsPath { get; set; } = "";
 
     // IMAP/SMTP. Defaults are Gmail-tuned but every value is overridable.
+    public string SenderAddress { get; set; } = "";
     public string ImapHost { get; set; } = ImapProviderService.DefaultImapHost;
     public int ImapPort { get; set; } = ImapProviderService.DefaultImapPort;
     public string SmtpHost { get; set; } = ImapProviderService.DefaultSmtpHost;
@@ -324,7 +325,7 @@ public class CreateAccountFormModel : AccountFormBase, IExchangeAccountForm
             ["sentFolder"] = SentFolder,
             ["trashFolder"] = TrashFolder,
             ["junkFolder"] = JunkFolder
-        }.WithOptional("draftsFolder", DraftsFolder);
+        }.WithOptional("draftsFolder", DraftsFolder).WithOptional("senderAddress", SenderAddress);
     }
 
     private Dictionary<string, string> BuildJsonProviderConfig()
@@ -419,6 +420,7 @@ public class EditAccountFormModel : AccountFormBase, IExchangeAccountForm
     public string EmailsPath { get; set; } = "";
 
     // IMAP/SMTP
+    public string SenderAddress { get; set; } = "";
     public string ImapHost { get; set; } = ImapProviderService.DefaultImapHost;
     public int ImapPort { get; set; } = ImapProviderService.DefaultImapPort;
     public string SmtpHost { get; set; } = ImapProviderService.DefaultSmtpHost;
@@ -526,6 +528,7 @@ public class EditAccountFormModel : AccountFormBase, IExchangeAccountForm
                     model.JsonCacheTtlMinutes = jsonTtl;
                 break;
             case "imap":
+                model.SenderAddress = GetConfigValue(config, "senderAddress");
                 model.ImapHost = GetConfigValue(config, "imapHost");
                 if (int.TryParse(GetConfigValue(config, "imapPort"), out var imapPort)) model.ImapPort = imapPort;
                 model.SmtpHost = GetConfigValue(config, "smtpHost");
@@ -714,7 +717,7 @@ public class EditAccountFormModel : AccountFormBase, IExchangeAccountForm
             ["sentFolder"] = SentFolder,
             ["trashFolder"] = TrashFolder,
             ["junkFolder"] = JunkFolder
-        }.WithOptional("draftsFolder", DraftsFolder);
+        }.WithOptional("draftsFolder", DraftsFolder).WithOptional("senderAddress", SenderAddress);
     }
 
     private Dictionary<string, string> BuildJsonProviderConfig()

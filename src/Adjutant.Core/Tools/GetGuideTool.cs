@@ -34,7 +34,7 @@ public sealed class GetGuideTool(ILogger<GetGuideTool> logger)
         ["providers"] = "Per-provider behavior: Microsoft 365, Google, Outlook.com, IMAP/SMTP, CalDAV/CardDAV (dav), ICS, JSON.",
     };
 
-    [McpServerTool, Description(
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true), Description(
         "Returns a markdown guide explaining how to use the Adjutant server for a specific topic. " +
         "Call with no arguments (or name='index') to get the list of available guides. " +
         "Read 'overview' first if you have not used this server before. " +
