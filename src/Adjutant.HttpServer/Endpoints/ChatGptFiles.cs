@@ -80,11 +80,10 @@ internal sealed class ChatGptFiles : IDisposable
             throw new McpException(rejected + "Unsafe URL components.");
         if (!hosts.Contains(uri.IdnHost))
         {
-            // Diagnostics do not grant access. Only short service labels on known domains are safe to show.
-            var host = uri.IdnHost;
-            var known = System.Text.RegularExpressions.Regex.IsMatch(host,
-                @"\A(?:[a-z-]{1,24}\.)?(?:oaiusercontent|chatgpt|openai)\.com\z");
-            throw new McpException(rejected + (known ? $"Host not enabled: {host}." : "Host not enabled."));
+            // Staging probe: return only short, non-clickable DNS labels to the authenticated caller.
+            var labels = uri.IdnHost.Split('.').TakeLast(6).Select(label =>
+                label.Length <= 32 && label.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? label : "[redacted]");
+            throw new McpException(rejected + "Host not enabled. DNS labels: " + string.Join(" / ", labels));
         }
         return uri;
     }
