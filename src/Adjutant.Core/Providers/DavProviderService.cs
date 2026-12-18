@@ -640,6 +640,8 @@ public sealed class DavProviderService : IDavProviderService
                 if (string.IsNullOrWhiteSpace(item.AddressData))
                     continue;
 
+                if (DavHostPolicy.IsAllInklAddressBook(entry) && !IsCollectionChild(entry, item.Href))
+                    continue;
                 var contactId = DavResourceId.Encode(item.Href);
                 var contact = VCardMapper.ToContact(
                     item.AddressData, accountId, contactId, item.Etag, bookName);
@@ -686,18 +688,27 @@ public sealed class DavProviderService : IDavProviderService
         }
     }
 
+    internal async Task<string[]> ListAddressBookNamesAsync(string accountId, CancellationToken ct)
+    {
+        var cfg = await ResolveConfigAsync(accountId);
+        EnsureContacts(cfg);
+        var books = await ListAddressbooksAsync(cfg, ct);
+        return books.Select(book => AddressBookName(book) ?? cfg.AccountId).ToArray();
+    }
+
     private async Task<IReadOnlyList<DavPropResponse>> ListAddressbooksAsync(
         DavAccountConfig cfg, CancellationToken cancellationToken)
     {
-        var home = await _discovery.GetAddressbookHomeAsync(cfg, cancellationToken);
         var entry = EntryUri(cfg, DavServiceKind.CardDav);
+        var direct = DavHostPolicy.IsAllInklAddressBook(entry);
+        var home = direct ? entry : await _discovery.GetAddressbookHomeAsync(cfg, cancellationToken);
         var result = await _http.PropfindAsync(
             home, cfg.Username, cfg.Password, DavXml.PropfindAddressbookCollections(),
-            cfg.Preset, DavServiceKind.CardDav, entry, depth: 1, cancellationToken);
+            cfg.Preset, DavServiceKind.CardDav, entry, depth: direct ? 0 : 1, cancellationToken);
         EnsureHttpSuccess(result, "list addressbooks");
 
         var books = DavXml.ParseMultiStatus(result.Body, result.FinalUri)
-            .Where(r => r.IsAddressbook)
+            .Where(r => r.IsAddressbook && (!direct || r.Href == entry))
             .ToList();
 
         if (books.Count == 0)
@@ -838,7 +849,7 @@ public sealed class DavProviderService : IDavProviderService
         return (resource, book);
     }
 
-    private static bool IsCollectionChild(Uri collection, Uri resource)
+    internal static bool IsCollectionChild(Uri collection, Uri resource)
     {
         // Compare normalized origins and a single resource segment. Reject encoded
         // separators/dot segments that a server could interpret differently.

@@ -26,7 +26,42 @@ def md5(text):
 resources = {ROOT + "event.ics": EVENT.encode()}
 
 
+BOOK = "/addressbooks/cardfixture/1/"
+CARDS = {
+    "one.vcf": "FN:María Muster\nORG:Colegio Prueba\nTITLE:Dirección\nEMAIL;TYPE=WORK:one@local.test\nEMAIL:alt@local.test",
+    "two.vcf": "FN:Max Müller\nORG:Schule Beispiel\nTEL;TYPE=WORK:+123456\nEMAIL:two@local.test"
+}
+CARDS = {name: ("BEGIN:VCARD\nVERSION:3.0\n"+fields+"\nEND:VCARD\n").replace("\n", "\r\n")
+         for name, fields in CARDS.items()}
+
+
 class Dav(BaseHTTPRequestHandler):
+    def read_contacts(self, body):
+        assert self.headers["Host"] == "carddav.all-inkl.com"
+        if self.command == "GET":
+            assert self.path == BOOK+"one.vcf"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/vcard")
+            self.end_headers()
+            self.wfile.write(CARDS["one.vcf"].encode())
+            return
+        assert self.path == BOOK
+        if self.command == "PROPFIND":
+            assert self.headers["Depth"] == "0"
+            props = {BOOK: "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Testbuch</d:displayname>"}
+        else:
+            assert self.command == "REPORT" and b"addressbook-query" in body
+            props = {BOOK+n: f"<c:address-data>{v}</c:address-data>" for n, v in CARDS.items()}
+            props["/addressbooks/other/1/out.vcf"] = props[BOOK+"two.vcf"]
+        self.send_response(207)
+        self.send_header("Content-Type", "application/xml")
+        self.end_headers()
+        rows = "".join(f"<d:response><d:href>{href}</d:href><d:propstat><d:prop>{prop}</d:prop>"
+                       "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" for href, prop in props.items())
+        self.wfile.write(('<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">'
+                          + rows + '</d:multistatus>').encode())
+
+
     def read_calendar(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         auth = self.headers.get("Authorization", "")
@@ -41,6 +76,8 @@ class Dav(BaseHTTPRequestHandler):
         ha1 = md5("fixture:Lab:synthetic-local-only")
         ha2 = md5(f"{self.command}:{self.path}")
         assert props["response"] == md5(f"{ha1}:lab-nonce:{props['nc']}:{props['cnonce']}:auth:{ha2}")
+        if self.path.startswith(BOOK):
+            return self.read_contacts(body)
         href = ROOT
         if self.command == "PROPFIND":
             assert self.path == ROOT and self.headers["Depth"] == "0" and b"resourcetype" in body

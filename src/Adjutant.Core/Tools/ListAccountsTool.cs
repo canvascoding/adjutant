@@ -12,6 +12,7 @@ namespace Adjutant.Core.Tools;
 /// <summary>Report the restricted HTTP tool set in account capabilities.</summary>
 public sealed class ReadOnlyAccess(Security.IMcpCallerContextAccessor? caller = null)
 {
+    internal bool CanReadContacts => caller?.Current.ContactsRead == true;
     internal bool CanWrite => caller?.Current is { ReviewedWrites: true } or { NativeWrites: true };
 }
 
@@ -54,8 +55,8 @@ public sealed class ListAccountsTool(
                     enabled = AccountActivity.IsActive(a),
                     status = AccountActivity.Describe(AccountActivity.Check(a)),
                     capabilities = AccountCapabilities.GetCapabilities(a)
-                        .Where(c => readOnly is null || c.Name != "contacts")
-                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly || (readOnly is not null && !CanWrite) ||
+                        .Where(c => readOnly is null || c.Name != "contacts" || (readOnly.CanReadContacts && a.Permissions.ContactsRead))
+                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly || (readOnly is not null && (!CanWrite || c.Name == "contacts")) ||
                             (approvals is not null && c.Name == "calendar" && !CanEditCalendar(a)) ||
                             (CanWrite && c.Name == "email" && Sender(a) is null) }),
                     permissions = Describe(AccountCapabilities.GetEffectivePermissions(a), a)
@@ -88,7 +89,7 @@ public sealed class ListAccountsTool(
         emailSend = (readOnly is null || CanWrite) && permissions.EmailSend && (approvals is null || Sender(account) is not null),
         calendarRead = permissions.CalendarRead,
         calendarWrite = permissions.CalendarWrite && (approvals is null || CanEditCalendar(account)),
-        contactsRead = readOnly is null && permissions.ContactsRead,
+        contactsRead = (readOnly is null || readOnly.CanReadContacts) && permissions.ContactsRead,
         contactsWrite = readOnly is null && permissions.ContactsWrite
     };
 }

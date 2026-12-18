@@ -35,7 +35,7 @@ public sealed class PublicProfileTests
             Adjutant = new
             {
                 ExternalBaseUrl = Origin,
-                Network = new { AllowedPrivateHosts = new[] { "imaps", "mailpit", "webmail.all-inkl.com" } },
+                Network = new { AllowedPrivateHosts = new[] { "imaps", "mailpit", "webmail.all-inkl.com", "carddav.all-inkl.com" } },
                 Accounts = new[]
                 {
                     new AccountInfo { Id = "own", DisplayName = "Mine", Provider = "imap", Owner = AdjutantApp.Owner,
@@ -50,6 +50,12 @@ public sealed class PublicProfileTests
                         {
                             ["username"] = "fixture", ["password"] = "synthetic-local-only",
                             ["caldavUrl"] = "https://webmail.all-inkl.com/calendars/fixture/1/"
+                        } },
+                    new AccountInfo { Id = "book", DisplayName = "Contacts", Provider = "dav", Owner = AdjutantApp.Owner,
+                        ProviderConfig = new()
+                        {
+                            ["username"] = "fixture", ["password"] = "synthetic-local-only",
+                            ["carddavUrl"] = "https://carddav.all-inkl.com/addressbooks/cardfixture/1/"
                         } },
                     new AccountInfo { Id = "shared", DisplayName = "Shared mailbox", Provider = "imap" }
                 }
@@ -201,7 +207,9 @@ public sealed class PublicProfileTests
         StringAssert.Contains(all.Query, "invalid_request");
         var lab = (export || reviewed) && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
         var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
-            allowedAccounts: lab ? ["own", "digest"] : ["own"], reviewed: reviewed, native: native);
+            allowedAccounts: lab ? ["own", "digest", "book"] : ["own", "book"], reviewed: reviewed, native: native,
+            contacts: export || reviewed);
+        StringAssert.Contains(browser.ConsentPage, "contactsRead");
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
         Assert.AreEqual(Redirect, approved.GetLeftPart(UriPartial.Path));
@@ -220,7 +228,17 @@ public sealed class PublicProfileTests
         var schemas = Result(body).GetProperty("tools").EnumerateArray()
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
-        Assert.AreEqual(reviewed ? 16 : 8, schemas.Count);
+        var contacts = export || reviewed;
+        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0), schemas.Count);
+        foreach (var name in new[] { "list_address_books", "get_contacts", "search_contacts", "get_contact_details" })
+        {
+            Assert.AreEqual(contacts, schemas.ContainsKey(name));
+            if (!contacts)
+            {
+                var deniedRead = await (await Rpc(http, access, name, args: new { accountId = "book" })).Content.ReadAsStringAsync();
+                Assert.IsTrue(deniedRead.Contains("\"isError\":true") || deniedRead.Contains("\"error\""));
+            }
+        }
         foreach (var name in new[] { "create_draft", "create_response_draft", "update_draft", "send_draft",
             "create_event", "update_event", "import_chatgpt_file" })
             Assert.AreEqual(reviewed, body.Contains($"\"name\":\"{name}\""), name);
@@ -240,7 +258,7 @@ public sealed class PublicProfileTests
         }
         StringAssert.Contains(body, "list_accounts");
         Assert.AreEqual(export || reviewed, body.Contains("\"name\":\"export_attachment\""));
-        foreach (var tool in new[] { "delete_email", "bulk_move_emails", "send_email", "delete_draft", "delete_event", "unsubscribe_from_email", "create_attachment_upload_link" })
+        foreach (var tool in new[] { "create_contact", "update_contact", "delete_contact", "delete_email", "bulk_move_emails", "send_email", "delete_draft", "delete_event", "unsubscribe_from_email", "create_attachment_upload_link" })
         {
             if (native && tool == "send_email") continue;
             Assert.IsFalse(body.Contains($"\"name\":\"{tool}\""));
@@ -249,7 +267,11 @@ public sealed class PublicProfileTests
         }
         var accounts = await (await Rpc(http, access, "list_accounts")).Content.ReadAsStringAsync();
         var listed = Structured(Result(accounts), schemas["list_accounts"]).GetProperty("accounts");
-        Assert.AreEqual(lab ? 2 : 1, listed.GetArrayLength());
+        Assert.AreEqual(lab ? 3 : 2, listed.GetArrayLength());
+        var book = listed.EnumerateArray().Single(a => a.GetProperty("accountId").GetString() == "book");
+        Assert.AreEqual(contacts, book.GetProperty("permissions").GetProperty("contactsRead").GetBoolean());
+        Assert.IsFalse(book.GetProperty("permissions").GetProperty("contactsWrite").GetBoolean());
+        if (contacts) Assert.IsTrue(book.GetProperty("capabilities")[0].GetProperty("readOnly").GetBoolean());
         var mail = listed.EnumerateArray().Single(a => a.GetProperty("accountId").GetString() == "own");
         Assert.AreEqual(reviewed, mail.GetProperty("permissions").GetProperty("emailDraft").GetBoolean());
         Assert.AreEqual(reviewed, mail.GetProperty("permissions").GetProperty("emailSend").GetBoolean());
@@ -445,6 +467,18 @@ public sealed class PublicProfileTests
             return name == "export_attachment" ? content[1] :
                 JsonSerializer.Deserialize<JsonElement>(content[0].GetProperty("text").GetString()!);
         }
+        var books = await Call("list_address_books", new { accountId = "book" });
+        Assert.AreEqual("Testbuch", books.GetProperty("addressBooks")[0].GetString());
+        var cards = (await Call("get_contacts", new { accountId = "book" })).GetProperty("contacts");
+        Assert.AreEqual(2, cards.GetArrayLength());
+        var found = (await Call("search_contacts", new { accountId = "book", query = "Colegio" })).GetProperty("contacts");
+        Assert.AreEqual(1, found.GetArrayLength());
+        var person = await Call("get_contact_details", new { accountId = "book", contactId = found[0].GetProperty("id").GetString() });
+        Assert.AreEqual("María Muster", person.GetProperty("displayName").GetString());
+        Assert.AreEqual(2, person.GetProperty("emailAddresses").GetArrayLength());
+        Assert.AreEqual("Testbuch", person.GetProperty("addressBookName").GetString());
+        var byMail = await Call("search_contacts", new { query = "alt@local.test" });
+        Assert.AreEqual(1, byMail.GetProperty("contacts").GetArrayLength());
         var cal = (await Call("list_calendars", new { accountId = "digest" })).GetProperty("calendars")[0];
         var calendarId = cal.GetProperty("id").GetString();
         var events = await Call("get_calendar_events", new { accountId = "digest", calendarId,

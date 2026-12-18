@@ -101,6 +101,14 @@ public static partial class DavHostPolicy
         entry.Query.Length == 0 && entry.Fragment.Length == 0 &&
         entry.Segments is ["/", "calendars/", _, _] && entry.AbsolutePath.EndsWith('/');
 
+    internal static bool IsAllInklAddressBook(Uri entry) =>
+        entry.IsAbsoluteUri && entry.Scheme == Uri.UriSchemeHttps && entry.IsDefaultPort &&
+        entry.IdnHost == "carddav.all-inkl.com" && entry.UserInfo.Length == 0 &&
+        entry.Query.Length == 0 && entry.Fragment.Length == 0 &&
+        entry.Segments is ["/", "addressbooks/", var user, var book] &&
+        user.EndsWith('/') && user.Length > 1 && user[..^1].All(char.IsAsciiLetterOrDigit) &&
+        book.EndsWith('/') && book.Length > 1 && book[..^1].All(char.IsAsciiDigit);
+
     public static bool IsIcloudHost(string host, DavServiceKind kind, bool china)
     {
         var h = host.ToLowerInvariant();

@@ -6,6 +6,18 @@ namespace Adjutant.Tests.Providers.Dav;
 public class DavHostPolicyTests
 {
     [TestMethod]
+    [DataRow("https://carddav.all-inkl.com/addressbooks/card1234/1/", true)]
+    [DataRow("http://carddav.all-inkl.com/addressbooks/card1234/1/", false)]
+    [DataRow("https://carddav.all-inkl.com:8443/addressbooks/card1234/1/", false)]
+    [DataRow("https://carddav.all-inkl.com.example.org/addressbooks/card1234/1/", false)]
+    [DataRow("https://user@carddav.all-inkl.com/addressbooks/card1234/1/", false)]
+    [DataRow("https://carddav.all-inkl.com/addressbooks/card1234/1/?extra", false)]
+    [DataRow("https://carddav.all-inkl.com/addressbooks/card%2F1234/1/", false)]
+    [DataRow("https://carddav.all-inkl.com/addressbooks/card1234/", false)]
+    public void DirectCardDavOnlyForAllInklBook(string url, bool expected) =>
+        Assert.AreEqual(expected, DavHostPolicy.IsAllInklAddressBook(new Uri(url)));
+
+    [TestMethod]
     [DataRow("https://webmail.all-inkl.com/calendars/test/1/", true)]
     [DataRow("http://webmail.all-inkl.com/calendars/test/1/", false)]
     [DataRow("https://webmail.all-inkl.com:8443/calendars/test/1/", false)]

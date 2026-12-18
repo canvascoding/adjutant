@@ -10,6 +10,9 @@ internal static class ChatGptReadResults
     private sealed record Contract(JsonElement Schema, string? Collection, string Label);
     private static readonly Dictionary<string, Contract> Contracts = BuildContracts();
 
+    private static bool ContactTool(string? name) =>
+        name is "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details";
+
     public static IMcpServerBuilder WithChatGptReadResults(this IMcpServerBuilder builder) =>
         builder.WithRequestFilters(filters =>
         {
@@ -17,7 +20,8 @@ internal static class ChatGptReadResults
             {
                 var result = await next(request, ct);
                 // SDK tools can be shared across requests. Only modify response copies.
-                result.Tools = result.Tools.Select(tool =>
+                var contacts = request.User?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") == true;
+                result.Tools = result.Tools.Where(t => contacts || !ContactTool(t.Name)).Select(tool =>
                 {
                     if (!Contracts.TryGetValue(tool.Name, out var contract)) return tool;
                     return new Tool
@@ -30,7 +34,12 @@ internal static class ChatGptReadResults
                 return result;
             });
             filters.AddCallToolFilter(next => async (request, ct) =>
-                Format(request.Params?.Name, await next(request, ct)));
+            {
+                if (ContactTool(request.Params?.Name) &&
+                    request.User?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") != true)
+                    throw new McpException("Reconnect and explicitly authorize reading contacts.");
+                return Format(request.Params?.Name, await next(request, ct));
+            });
         });
 
     internal static CallToolResult Format(string? name, CallToolResult result)
@@ -101,6 +110,12 @@ internal static class ChatGptReadResults
             isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional
         }));
         var mailList = Result(new { emails, warnings }, "emails", "messages");
+        var contacts = ArrayOf(ObjectOf(new
+        {
+            id = str, accountId = str, displayName = str, addressBookName = optional, emailAddresses = strings,
+            phoneNumbers = strings, companyName = str, jobTitle = str
+        }));
+        var contactList = Result(new { contacts, warnings }, "contacts", "contacts");
         var calendars = ArrayOf(ObjectOf(new
             { id = str, accountId = str, name = str, owner = str, canEdit = flag, isDefault = flag }));
         var attendee = ObjectOf(new { email = str, name = str, responseStatus = str, type = str, isOrganizer = flag });
@@ -127,6 +142,20 @@ internal static class ChatGptReadResults
             }), null, "Draft sent."),
             ["import_chatgpt_file"] = Result(new { attachmentId = str, name = str, contentType = str,
                 size = new { type = "integer" }, sha256 = str, expiresAt = str }, null, "File imported."),
+            ["list_address_books"] = Result(new { accountId = str, addressBooks = strings }, "addressBooks", "address books"),
+            ["get_contacts"] = contactList,
+            ["search_contacts"] = contactList,
+            ["get_contact_details"] = Result(new
+            {
+                id = str, accountId = str, displayName = str, addressBookName = optional, givenName = str, surname = str,
+                emailAddresses = ArrayOf(ObjectOf(new { Address = str, Label = str })),
+                phoneNumbers = ArrayOf(ObjectOf(new { Number = str, Label = str })),
+                jobTitle = str, companyName = str, department = str,
+                addresses = ArrayOf(ObjectOf(new { Street = optional, City = optional, State = optional,
+                    PostalCode = optional, Country = optional, Label = optional })),
+                birthday = optional, notes = str, groups = strings, etag = optional,
+                createdDateTime = optional, lastModifiedDateTime = optional
+            }, null, "Contact retrieved."),
             ["list_accounts"] = Result(new { accounts }, "accounts", "accounts"),
             ["get_emails"] = mailList,
             ["list_mail_folders"] = Result(new { accountId = str, folders = ArrayOf(ObjectOf(new

@@ -137,6 +137,14 @@
                             </div>
                         }
                     </fieldset>
+                    @if (Hardened)
+                    {
+                        <label class="d-block mb-3">
+                            <input type="checkbox" name="contactsRead" value="yes" />
+                            Kontakte der ausgewählten Konten lesen und durchsuchen.
+                            Kontakte können auch im Direktmodus weder erstellt noch geändert oder gelöscht werden.
+                        </label>
+                    }
                     @if (HttpContext.RequestServices.GetService<PublicProfile>()?.ReviewedWrites == true)
                     {
                         <fieldset class="mb-3">

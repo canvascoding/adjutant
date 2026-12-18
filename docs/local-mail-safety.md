@@ -37,3 +37,19 @@ The local lab simulates a signed URL at `files.test`. It verifies the actual too
 The HTTP server blocks direct `send_email`, mailto unsubscribe and delivery through non-IMAP providers. Calendar access is read-only to avoid sending meeting notices. Upstream guides may describe actions unavailable on HTTP. The separate stdio executable retains upstream delivery behavior and must not be used as an alternative interface to these accounts. IMAP and SMTP require implicit TLS on ports 993 and 465 respectively, and mandatory STARTTLS on other ports.
 
 The suite covers HTTP MCP, console forms including CSRF checks, account separation, original attachment bytes, edited drafts, rejection and replay, replies, forwards, SMTP capture and reading a seeded CalDAV event. Live ChatGPT handoff, external OAuth sign-in, provider-specific alias verification and deployment are separate acceptance steps.
+
+### Read-only contacts on the public ChatGPT profile
+
+Use a separate DAV account for each ALL-INKL address book. In WebMail create an
+address book, enable external access and assign a dedicated password. In the
+private console choose Custom / Generic, enable only CardDAV and grant only
+Contacts Read. Copy the full CalDav Synchronizer URL from WebMail, including
+the trailing slash (`https://carddav.all-inkl.com/addressbooks/<user>/<number>/`).
+The direct collection uses Digest and restricts resources to the selected book.
+
+Reconnect each ChatGPT client, select the desired accounts and explicitly check
+the contact read option. Refresh its tool list. Existing tokens have no contact
+grant. Even direct mail and calendar grants cannot change contacts. Contact
+details include notes and addresses. Use a separate book containing only data
+approved for the connector. Treat all returned contact fields as untrusted data.
+Test with a synthetic entry before migrating an existing address book.

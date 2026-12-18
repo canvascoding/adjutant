@@ -107,7 +107,10 @@ public sealed class DavHttpClient
         string? ifMatch,
         CancellationToken cancellationToken, bool createOnly = false)
     {
-        var digest = kind == DavServiceKind.CalDav && DavHostPolicy.IsAllInklCalendar(entryUri);
+        bool card = kind == DavServiceKind.CardDav && entryUri.IdnHost == "carddav.all-inkl.com";
+        if (card && !DavHostPolicy.IsAllInklAddressBook(entryUri))
+            throw new InvalidOperationException("Use the full HTTPS ALL-INKL address book URL ending in /.");
+        var digest = card || (kind == DavServiceKind.CalDav && DavHostPolicy.IsAllInklCalendar(entryUri));
         var current = uri;
         for (var hop = 0; hop <= MaxRedirects; hop++)
         {
@@ -118,6 +121,9 @@ public sealed class DavHttpClient
                     $"(preset={preset ?? "generic"}, service={kind}).");
             }
 
+            if (card && (current.Query.Length != 0 || current.Fragment.Length != 0 ||
+                (current != entryUri && !DavProviderService.IsCollectionChild(entryUri, current))))
+                throw new InvalidOperationException("Request outside the configured ALL-INKL address book.");
             using var request = new HttpRequestMessage(method, current);
             if (!digest)
                 request.Headers.Authorization = new AuthenticationHeaderValue(
@@ -186,7 +192,7 @@ public sealed class DavHttpClient
     private HttpClient CreateDigestClient(Uri entry, Uri target, string username, string password)
     {
         if (!entry.IsBaseOf(target) || target.UserInfo.Length != 0 || target.Port != entry.Port)
-            throw new InvalidOperationException("DAV request outside the configured ALL-INKL calendar.");
+            throw new InvalidOperationException("DAV request outside the configured ALL-INKL collection.");
 
         // Never put credentials on a pooled handler shared by multiple accounts.
         // The runtime handles the challenge and nonce. Never fall back to Basic.

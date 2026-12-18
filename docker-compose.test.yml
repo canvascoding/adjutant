@@ -19,7 +19,7 @@ services:
     command: python /tests/digest.py
     networks:
       default:
-        aliases: [webmail.all-inkl.com]
+        aliases: [webmail.all-inkl.com, carddav.all-inkl.com]
     volumes:
       - ./tests/local:/tests:ro
       - ${LAB_DIR:?}/tls:/tls:ro

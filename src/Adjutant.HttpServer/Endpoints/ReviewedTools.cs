@@ -20,6 +20,8 @@ internal static class ReviewedTools
         {
             "list_accounts" or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
                 or "get_emails" or "list_mail_folders" or "search_emails" or "get_email_details" => true,
+            "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details"
+                => principal?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") == true,
             "get_email_attachment" or "export_attachment" => profile.Export || profile.CanWrite(principal),
             "create_draft" or "create_response_draft" or "update_draft" or "send_draft"
                 or "import_chatgpt_file" or "create_event" or "update_event"

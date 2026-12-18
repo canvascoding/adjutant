@@ -511,7 +511,15 @@ else
             _model.TenantId = "consumers";
 
         if (provider == "dav")
+        {
+            if (PrivateConsole)
+            {
+                _model.DavPreset = "generic";
+                _model.Domains = "";
+                _model.ContactsWrite = false;
+            }
             ApplyDavPresetDefaults();
+        }
 
         if (_isMember)
         {

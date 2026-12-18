@@ -27,6 +27,7 @@ namespace Adjutant.HttpServer.Identity;
 internal static class AuthorizationEndpoint
 {
     public const string Path = "/connect/authorize";
+    internal const string ContactsClaim = "adjutant_contacts_read";
     public const string ConsentPath = "/connect/consent";
     public const string DecisionField = "decision";
     public const string Allow = "allow";
@@ -141,6 +142,8 @@ internal static class AuthorizationEndpoint
                 "yes" when profile.ReviewedWrites => PublicProfile.ReviewedGrant,
                 _ => profile.ReadGrant
             });
+        if (profile is not null && http.Request.Form["contactsRead"].ToString() == "yes")
+            identity.SetClaim(ContactsClaim, "yes");
         identity.SetClaim(Claims.Subject, subject)
             .SetClaim(Claims.Name, user.FindFirstValue(ClaimTypes.Name) ?? subject)
             .SetClaim(ProviderClaim, provider);
@@ -203,7 +206,8 @@ internal static class AuthorizationEndpoint
     }
 
     internal static bool IsOAuthParameter(string name) =>
-        !string.Equals(name, "reviewedWrites", StringComparison.OrdinalIgnoreCase)
+        !string.Equals(name, "contactsRead", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(name, "reviewedWrites", StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, DecisionField, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, McpAccountSelection.ModeField, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(name, McpAccountSelection.AccountField, StringComparison.OrdinalIgnoreCase)

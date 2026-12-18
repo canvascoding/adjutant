@@ -22,7 +22,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$LAB_DIR/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=imaps \
-  -addext 'subjectAltName=DNS:imaps,DNS:mailpit,DNS:radicale,DNS:app,DNS:files.test,DNS:webmail.all-inkl.com' \
+  -addext 'subjectAltName=DNS:imaps,DNS:mailpit,DNS:radicale,DNS:app,DNS:files.test,DNS:webmail.all-inkl.com,DNS:carddav.all-inkl.com' \
   -keyout "$LAB_DIR/tls/key.pem" -out "$LAB_DIR/tls/cert.pem" 2>/dev/null
 chmod 644 "$LAB_DIR"/tls/*.pem
 python3 - "$LAB_DIR/appsettings.json" <<'PY'
