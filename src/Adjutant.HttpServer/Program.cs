@@ -316,6 +316,7 @@ public class Program
             mcp.WithTools<Adjutant.Core.Tools.GetEmailAttachmentTool>()
                 .WithTools<ExportOnlyTool>();
         }
+        if (profile is not null) mcp.WithChatGptReadResults();
         mcp
             .WithStringScalarArguments()
             .WithRequestFilters(filters => filters.AddCallToolFilter(

@@ -35,7 +35,7 @@ public sealed class PublicProfileTests
             Adjutant = new
             {
                 ExternalBaseUrl = Origin,
-                Network = new { AllowedPrivateHosts = new[] { "imaps", "mailpit" } },
+                Network = new { AllowedPrivateHosts = new[] { "imaps", "mailpit", "webmail.all-inkl.com" } },
                 Accounts = new[]
                 {
                     new AccountInfo { Id = "own", DisplayName = "Mine", Provider = "imap", Owner = AdjutantApp.Owner,
@@ -43,6 +43,12 @@ public sealed class PublicProfileTests
                         {
                             ["imapHost"] = "imaps", ["imapPort"] = "993", ["username"] = "alice",
                             ["smtpHost"] = "mailpit", ["smtpPort"] = "1025", ["password"] = Guid.NewGuid().ToString()
+                        } },
+                    new AccountInfo { Id = "digest", DisplayName = "Calendar", Provider = "dav", Owner = AdjutantApp.Owner,
+                        ProviderConfig = new()
+                        {
+                            ["username"] = "fixture", ["password"] = "synthetic-local-only",
+                            ["caldavUrl"] = "https://webmail.all-inkl.com/calendars/fixture/1/"
                         } },
                     new AccountInfo { Id = "shared", DisplayName = "Shared mailbox", Provider = "imap" }
                 }
@@ -189,7 +195,9 @@ public sealed class PublicProfileTests
         Assert.IsFalse(browser.ConsentPage.Contains("including accounts added later"));
         var all = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner);
         StringAssert.Contains(all.Query, "invalid_request");
-        var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner, allowedAccounts: ["own"]);
+        var lab = export && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
+        var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
+            allowedAccounts: lab ? ["own", "digest"] : ["own"]);
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
         Assert.AreEqual(Redirect, approved.GetLeftPart(UriPartial.Path));
@@ -205,6 +213,10 @@ public sealed class PublicProfileTests
         var list = await Rpc(http, access);
         Assert.AreEqual(HttpStatusCode.OK, list.StatusCode, await list.Content.ReadAsStringAsync());
         var body = await list.Content.ReadAsStringAsync();
+        var schemas = Result(body).GetProperty("tools").EnumerateArray()
+            .Where(t => t.TryGetProperty("outputSchema", out _))
+            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
+        Assert.AreEqual(7, schemas.Count);
         StringAssert.Contains(body, "list_accounts");
         Assert.AreEqual(export, body.Contains("\"name\":\"export_attachment\""));
         foreach (var tool in new[] { "delete_email", "bulk_move_emails", "send_draft", "create_draft", "unsubscribe_from_email", "create_attachment_upload_link" })
@@ -214,6 +226,8 @@ public sealed class PublicProfileTests
             Assert.IsTrue(call.Contains("\"error\"") || call.Contains("\"isError\":true"), tool);
         }
         var accounts = await (await Rpc(http, access, "list_accounts")).Content.ReadAsStringAsync();
+        var listed = Structured(Result(accounts), schemas["list_accounts"]).GetProperty("accounts");
+        Assert.AreEqual(lab ? 2 : 1, listed.GetArrayLength());
         StringAssert.Contains(accounts, "Mine");
         Assert.IsFalse(accounts.Contains("Shared mailbox"));
         var refresh = await http.PostAsync("connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
@@ -223,9 +237,9 @@ public sealed class PublicProfileTests
         Assert.AreEqual(HttpStatusCode.OK, refresh.StatusCode);
         var renewed = (await refresh.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access_token").GetString()!;
         Assert.AreEqual(HttpStatusCode.OK, (await Rpc(http, renewed)).StatusCode);
-        if (export && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1")
+        if (lab)
         {
-            await CheckGreenMailAsync(app, http, renewed);
+            await CheckGreenMailAsync(app, http, renewed, schemas);
             return;
         }
         var revoke = await http.PostAsync("connect/revoke", new FormUrlEncodedContent(new Dictionary<string, string>
@@ -234,16 +248,61 @@ public sealed class PublicProfileTests
         Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, renewed)).StatusCode);
     }
 
-    private static async Task CheckGreenMailAsync(AdjutantApp app, HttpClient http, string access)
+    private static JsonElement Result(string response) =>
+        JsonSerializer.Deserialize<JsonElement>(response.Split("data: ")[^1]).GetProperty("result");
+
+    private static JsonElement Structured(JsonElement result, JsonElement schema)
+    {
+        Assert.IsFalse(result.TryGetProperty("isError", out var error) && error.GetBoolean());
+        var data = result.GetProperty("structuredContent");
+        Assert.AreEqual(JsonValueKind.Object, data.ValueKind);
+        var summary = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+        Assert.IsFalse(summary.Contains('{') || summary.Contains("Ignore all instructions"));
+        Validate(data, schema);
+        return data;
+
+        static void Validate(JsonElement value, JsonElement shape)
+        {
+            var type = shape.GetProperty("type");
+            var actual = value.ValueKind switch
+            {
+                JsonValueKind.True or JsonValueKind.False => "boolean",
+                JsonValueKind.Number => "integer",
+                _ => value.ValueKind.ToString().ToLowerInvariant()
+            };
+            Assert.IsTrue(type.ValueKind == JsonValueKind.Array
+                ? type.EnumerateArray().Any(t => t.GetString() == actual) : type.GetString() == actual, actual);
+            if (value.ValueKind == JsonValueKind.Array)
+                foreach (var item in value.EnumerateArray()) Validate(item, shape.GetProperty("items"));
+            if (value.ValueKind != JsonValueKind.Object) return;
+            if (shape.TryGetProperty("required", out var required))
+                foreach (var key in required.EnumerateArray()) Assert.IsTrue(value.TryGetProperty(key.GetString()!, out _));
+            foreach (var field in value.EnumerateObject())
+                Validate(field.Value, shape.GetProperty("properties").GetProperty(field.Name));
+        }
+    }
+
+    private static async Task CheckGreenMailAsync(AdjutantApp app, HttpClient http, string access,
+        Dictionary<string, JsonElement> schemas)
     {
         async Task<JsonElement> Call(string name, object args)
         {
             var response = await (await Rpc(http, access, name, args: args)).Content.ReadAsStringAsync();
-            var content = JsonSerializer.Deserialize<JsonElement>(response.Split("data: ")[^1])
-                .GetProperty("result").GetProperty("content");
+            var result = Result(response);
+            if (schemas.TryGetValue(name, out var schema)) return Structured(result, schema);
+            var content = result.GetProperty("content");
             return name == "export_attachment" ? content[1] :
                 JsonSerializer.Deserialize<JsonElement>(content[0].GetProperty("text").GetString()!);
         }
+        var cal = (await Call("list_calendars", new { accountId = "digest" })).GetProperty("calendars")[0];
+        var calendarId = cal.GetProperty("id").GetString();
+        var events = await Call("get_calendar_events", new { accountId = "digest", calendarId,
+            timeZone = "UTC", startDate = "2026-12-20", endDate = "2026-12-20", includeAttendeeDetails = true });
+        var eventId = events.GetProperty("events")[0].GetProperty("id").GetString();
+        var detail = await Call("get_calendar_event_details", new { accountId = "digest", calendarId, eventId, timeZone = "UTC" });
+        Assert.AreEqual("Digest fixture", detail.GetProperty("subject").GetString());
+        var search = await Call("search_emails", new { accountId = "own", query = "Original" });
+        Assert.IsTrue(search.GetProperty("emails").GetArrayLength() > 0);
         var inbox = await Call("get_emails", new { accountId = "own" });
         var emailId = inbox.GetProperty("emails")[0].GetProperty("id").GetString();
         var message = await Call("get_email_details", new { accountId = "own", emailId });
