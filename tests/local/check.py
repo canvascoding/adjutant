@@ -134,6 +134,14 @@ END:VCALENDAR
                   startDate="2026-12-20", endDate="2026-12-20")
     assert any(e["subject"] == "Local DAV" for e in result["events"]), result
     print("PASS CalDAV discovery and event read")
+    cal, = call("list_calendars", accountId="digest")["calendars"]
+    assert cal["name"] == "Digest"
+    args = dict(accountId="digest", calendarId=cal["id"], timeZone="Europe/Berlin")
+    event, = call("get_calendar_events", **args, startDate="2026-12-20", endDate="2026-12-20")["events"]
+    assert event["subject"] == "Digest fixture"
+    details = call("get_calendar_event_details", **args, eventId=event["id"])
+    assert details["subject"] == event["subject"]
+    print("PASS ALL-INKL Digest calendar, event and details")
 
 
 def native_schema(tool):

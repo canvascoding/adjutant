@@ -14,6 +14,15 @@ services:
     command: --smtp-auth-accept-any --smtp-require-starttls --smtp-tls-cert /tls/cert.pem --smtp-tls-key /tls/key.pem
     volumes:
       - ${LAB_DIR:?}/tls:/tls:ro
+  digest:
+    image: python:3.13-alpine
+    command: python /tests/digest.py
+    networks:
+      default:
+        aliases: [webmail.all-inkl.com]
+    volumes:
+      - ./tests/local:/tests:ro
+      - ${LAB_DIR:?}/tls:/tls:ro
   radicale:
     image: tomsquest/docker-radicale@sha256:3685e7bc6315ac5efc59984c9a2f3b41b5db85d34dafaa933a7a6f25a5828d5d
     entrypoint: /venv/bin/radicale

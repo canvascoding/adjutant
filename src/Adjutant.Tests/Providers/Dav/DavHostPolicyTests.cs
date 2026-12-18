@@ -6,6 +6,16 @@ namespace Adjutant.Tests.Providers.Dav;
 public class DavHostPolicyTests
 {
     [TestMethod]
+    [DataRow("https://webmail.all-inkl.com/calendars/test/1/", true)]
+    [DataRow("http://webmail.all-inkl.com/calendars/test/1/", false)]
+    [DataRow("https://webmail.all-inkl.com:8443/calendars/test/1/", false)]
+    [DataRow("https://webmail.all-inkl.com.example.org/calendars/test/1/", false)]
+    [DataRow("https://webmail.all-inkl.com/calendars/", false)]
+    [DataRow("https://webmail.all-inkl.com/calendars/test/1/?extra", false)]
+    public void DirectCalendarOnlyForAllInklCollection(string url, bool expected) =>
+        Assert.AreEqual(expected, DavHostPolicy.IsAllInklCalendar(new Uri(url)));
+
+    [TestMethod]
     public void IsIcloudHost_AllowsEntryAndShards_SeparatesServices()
     {
         Assert.IsTrue(DavHostPolicy.IsIcloudHost("caldav.icloud.com", DavServiceKind.CalDav, china: false));

@@ -110,18 +110,19 @@ public sealed class DavProviderService : IDavProviderService
         var cfg = await ResolveConfigAsync(accountId);
         EnsureCalendar(cfg);
 
-        var home = await _discovery.GetCalendarHomeAsync(cfg, cancellationToken);
         var entry = EntryUri(cfg, DavServiceKind.CalDav);
+        var direct = DavHostPolicy.IsAllInklCalendar(entry);
+        var home = direct ? entry : await _discovery.GetCalendarHomeAsync(cfg, cancellationToken);
         var result = await _http.PropfindAsync(
             home, cfg.Username, cfg.Password, DavXml.PropfindCalendarCollections(),
-            cfg.Preset, DavServiceKind.CalDav, entry, depth: 1, cancellationToken);
+            cfg.Preset, DavServiceKind.CalDav, entry, depth: direct ? 0 : 1, cancellationToken);
         EnsureHttpSuccess(result, "list calendars");
 
         var responses = DavXml.ParseMultiStatus(result.Body, result.FinalUri);
         var calendars = new List<CalendarInfo>();
         var first = true;
 
-        foreach (var r in responses.Where(r => r.IsCalendar && r.SupportsVevent))
+        foreach (var r in responses.Where(r => r.IsCalendar && r.SupportsVevent && (!direct || r.Href == entry)))
         {
             calendars.Add(new CalendarInfo
             {

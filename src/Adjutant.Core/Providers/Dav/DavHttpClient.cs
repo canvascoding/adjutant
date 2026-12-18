@@ -1,3 +1,6 @@
+using Adjutant.Core.Configuration;
+using Adjutant.Core.Security;
+using Microsoft.Extensions.Options;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -17,10 +20,14 @@ public sealed class DavHttpClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<DavHttpClient> _logger;
 
-    public DavHttpClient(IHttpClientFactory httpClientFactory, ILogger<DavHttpClient> logger)
+    private readonly IOptionsMonitor<AdjutantConfiguration>? _configuration;
+
+    public DavHttpClient(IHttpClientFactory httpClientFactory, ILogger<DavHttpClient> logger,
+        IOptionsMonitor<AdjutantConfiguration>? configuration = null)
     {
         _httpClientFactory = httpClientFactory;
         _logger = logger;
+        _configuration = configuration;
     }
 
     public Task<DavHttpResult> PropfindAsync(
@@ -100,6 +107,7 @@ public sealed class DavHttpClient
         string? ifMatch,
         CancellationToken cancellationToken)
     {
+        var digest = kind == DavServiceKind.CalDav && DavHostPolicy.IsAllInklCalendar(entryUri);
         var current = uri;
         for (var hop = 0; hop <= MaxRedirects; hop++)
         {
@@ -111,9 +119,9 @@ public sealed class DavHttpClient
             }
 
             using var request = new HttpRequestMessage(method, current);
-            request.Headers.Authorization = new AuthenticationHeaderValue(
-                "Basic",
-                Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
+            if (!digest)
+                request.Headers.Authorization = new AuthenticationHeaderValue(
+                    "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/xml"));
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/xml"));
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/calendar"));
@@ -128,7 +136,9 @@ public sealed class DavHttpClient
             if (body is not null)
                 request.Content = new StringContent(body, Encoding.UTF8, MediaTypeHeaderValue.Parse(contentType ?? "application/xml").MediaType!);
 
-            var client = _httpClientFactory.CreateClient(HttpClientName);
+            using var client = digest
+                ? CreateDigestClient(entryUri, current, username, password)
+                : _httpClientFactory.CreateClient(HttpClientName);
             // Manual redirects so we can re-check the allowlist each hop.
             using var response = await client.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -166,6 +176,23 @@ public sealed class DavHttpClient
         }
 
         throw new InvalidOperationException($"Too many DAV redirects (>{MaxRedirects}) starting at '{uri}'.");
+    }
+
+    private HttpClient CreateDigestClient(Uri entry, Uri target, string username, string password)
+    {
+        if (!entry.IsBaseOf(target) || target.UserInfo.Length != 0 || target.Port != entry.Port)
+            throw new InvalidOperationException("DAV request outside the configured ALL-INKL calendar.");
+
+        // Never put credentials on a pooled handler shared by multiple accounts.
+        // The runtime handles the challenge and nonce. Never fall back to Basic.
+        var credentials = new CredentialCache();
+        credentials.Add(entry, "Digest", new NetworkCredential(username, password));
+        var handler = NetworkGuard.CreateHandler(
+            () => _configuration?.CurrentValue.Network.AllowedPrivateHosts, _logger);
+        handler.AllowAutoRedirect = false;
+        handler.UseCookies = false;
+        handler.Credentials = credentials;
+        return new HttpClient(handler);
     }
 
     private static bool IsRedirect(HttpStatusCode status) =>

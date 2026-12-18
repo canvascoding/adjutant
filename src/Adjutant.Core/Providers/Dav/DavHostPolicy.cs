@@ -13,7 +13,7 @@ public enum DavServiceKind
 }
 
 /// <summary>
-/// Decides whether an HTTPS host is safe to send Basic Auth credentials to.
+/// Decides whether an HTTPS host is safe to send DAV credentials to.
 /// iCloud uses a strict shard allowlist; other presets restrict redirects to the
 /// configured entry host.
 /// </summary>
@@ -93,6 +93,13 @@ public static partial class DavHostPolicy
                 && string.Equals(host, entryUri.IdnHost, StringComparison.OrdinalIgnoreCase)
         };
     }
+
+    // ALL-INKL shares a single calendar collection, not a discovery root.
+    internal static bool IsAllInklCalendar(Uri entry) =>
+        entry.IsAbsoluteUri && entry.Scheme == Uri.UriSchemeHttps && entry.IsDefaultPort &&
+        entry.IdnHost == "webmail.all-inkl.com" && entry.UserInfo.Length == 0 &&
+        entry.Query.Length == 0 && entry.Fragment.Length == 0 &&
+        entry.Segments is ["/", "calendars/", _, _] && entry.AbsolutePath.EndsWith('/');
 
     public static bool IsIcloudHost(string host, DavServiceKind kind, bool china)
     {
