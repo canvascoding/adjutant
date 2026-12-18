@@ -209,7 +209,7 @@ public sealed class PublicProfileTests
         var editContacts = native || (writes && !reviewed);
         var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
             allowedAccounts: lab ? ["own", "digest", "book"] : ["own", "book"], reviewed: reviewed, native: native,
-            contacts: export || reviewed || editContacts, editContacts: editContacts);
+            contacts: export || reviewed || editContacts, editContacts: editContacts, deleteContacts: native);
         StringAssert.Contains(browser.ConsentPage, "contactsRead");
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
@@ -230,7 +230,18 @@ public sealed class PublicProfileTests
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
         var contacts = export || reviewed || editContacts;
-        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0), schemas.Count);
+        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0) + (native ? 1 : 0), schemas.Count);
+        Assert.AreEqual(writes, browser.ConsentPage.Contains("delete-v1"));
+        Assert.AreEqual(native, schemas.ContainsKey("delete_contact"));
+        if (native)
+        {
+            var deletion = Result(body).GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").GetString() == "delete_contact");
+            var annotations = deletion.GetProperty("annotations");
+            Assert.IsFalse(annotations.GetProperty("readOnlyHint").GetBoolean());
+            Assert.IsTrue(annotations.GetProperty("destructiveHint").GetBoolean());
+            CollectionAssert.AreEquivalent(new[] { "accountId", "contactId", "etag", "confirmedDisplayName", "confirmed" },
+                deletion.GetProperty("inputSchema").GetProperty("required").EnumerateArray().Select(p => p.GetString()).ToArray());
+        }
         Assert.AreEqual(writes, browser.ConsentPage.Contains("edit-v1"));
         foreach (var name in new[] { "create_contact", "update_contact" })
         {
@@ -271,7 +282,7 @@ public sealed class PublicProfileTests
         foreach (var tool in new[] { "create_contact", "update_contact", "delete_contact", "delete_email", "bulk_move_emails", "send_email", "delete_draft", "delete_event", "unsubscribe_from_email", "create_attachment_upload_link" })
         {
             if (editContacts && tool is "create_contact" or "update_contact") continue;
-            if (native && tool == "send_email") continue;
+            if (native && tool is "send_email" or "delete_contact") continue;
             Assert.IsFalse(body.Contains($"\"name\":\"{tool}\""));
             var call = await (await Rpc(http, access, tool)).Content.ReadAsStringAsync();
             Assert.IsTrue(call.Contains("\"error\"") || call.Contains("\"isError\":true"), tool);
@@ -511,6 +522,20 @@ public sealed class PublicProfileTests
             var savedContact = await Call("get_contact_details", target);
             Assert.AreEqual("Test GmbH", savedContact.GetProperty("companyName").GetString());
             Assert.AreEqual("new@local.test", savedContact.GetProperty("emailAddresses")[0].GetProperty("Address").GetString());
+            if (schemas.ContainsKey("delete_contact"))
+            {
+                var current = savedContact.GetProperty("etag").GetString()!;
+                object Delete(string version, bool confirmed = true, string confirmedDisplayName = "Test Person") =>
+                    new { accountId = "book", contactId, etag = version, confirmedDisplayName, confirmed };
+                await Reject("delete_contact", Delete(current, false));
+                await Reject("delete_contact", Delete(current, true, "Wrong person"));
+                await Reject("delete_contact", Delete("*"));
+                await Reject("delete_contact", Delete(etag!));
+                await Reject("delete_contact", new { accountId = "book", contactId, etag = current, confirmedDisplayName = "Test Person" });
+                Assert.IsTrue((await Call("delete_contact", Delete(current))).GetProperty("success").GetBoolean());
+                await Reject("delete_contact", Delete(current));
+                Assert.AreEqual(0, (await Call("search_contacts", new { accountId = "book", query = "new@local.test" })).GetProperty("contacts").GetArrayLength());
+            }
         }
         var cal = (await Call("list_calendars", new { accountId = "digest" })).GetProperty("calendars")[0];
         var calendarId = cal.GetProperty("id").GetString();

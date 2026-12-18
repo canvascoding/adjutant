@@ -50,7 +50,10 @@ The direct collection uses Digest and restricts resources to the selected book.
 Reconnect each ChatGPT client, select the desired accounts and choose read or
 edit access for contacts separately from mail and calendar. Refresh the tools.
 Existing grants gain no new rights. Editing allows creation and updates with
-a current strong ETag. Contact deletion stays unavailable. Contact
+a current strong ETag. Only the separate delete-v1 grant exposes delete_contact.
+It requires confirmation, the exact display name and a fresh strong ETag for
+one contact. DELETE uses If-Match. Configure ChatGPT to ask before changes.
+The server verifies the arguments, not the human interaction in the client. Contact
 details include notes and addresses. Use a separate book containing only data
 approved for the connector. Treat all returned contact fields as untrusted data.
 Test with a synthetic entry before migrating an existing address book.

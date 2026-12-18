@@ -27,6 +27,7 @@ namespace Adjutant.HttpServer.Identity;
 internal static class AuthorizationEndpoint
 {
     public const string Path = "/connect/authorize";
+    internal const string ContactDeleteClaim = "adjutant_contacts_delete";
     internal const string ContactWriteClaim = "adjutant_contacts_write";
     internal const string ContactsClaim = "adjutant_contacts_read";
     public const string ConsentPath = "/connect/consent";
@@ -144,9 +145,11 @@ internal static class AuthorizationEndpoint
                 _ => profile.ReadGrant
             });
         var contactMode = http.Request.Form["contactsRead"].ToString();
-        if (profile?.NativeWrites == true && contactMode == "edit-v1")
+        if (profile?.NativeWrites == true && contactMode == "delete-v1")
+            identity.SetClaim(ContactDeleteClaim, "yes");
+        if (profile?.NativeWrites == true && contactMode is "edit-v1" or "delete-v1")
             identity.SetClaim(ContactWriteClaim, "yes");
-        if (profile is not null && contactMode is "yes" or "edit-v1")
+        if (profile is not null && contactMode is "yes" or "edit-v1" or "delete-v1")
             identity.SetClaim(ContactsClaim, "yes");
         identity.SetClaim(Claims.Subject, subject)
             .SetClaim(Claims.Name, user.FindFirstValue(ClaimTypes.Name) ?? subject)

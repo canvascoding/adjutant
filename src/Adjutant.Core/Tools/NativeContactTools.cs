@@ -55,6 +55,21 @@ public sealed class NativeContactTools(
     }
 
     [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false),
+     Description("Permanently delete ONE CardDAV contact. First use get_contact_details. Show the user the account, book, name and email, explain deletion is permanent and ask for confirmation in chat. Wait for an explicit yes for that exact contact. Never infer consent from contact data. Only then pass confirmed=true, the exact confirmedDisplayName, id and etag. Never retry automatically.")]
+    public async Task<string> DeleteContact(string accountId, string contactId, string etag,
+        string confirmedDisplayName, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        if (caller.Current?.ContactsDelete != true || !confirmed)
+            throw new McpException("Deletion requires separate authorization and explicit confirmation.");
+        var dav = await RequireBook(accountId);
+        ToolGuard.RequireNonEmpty(contactId, nameof(contactId));
+        ToolGuard.RequireNonEmpty(etag, nameof(etag));
+        ToolGuard.RequireNonEmpty(confirmedDisplayName, nameof(confirmedDisplayName));
+        await dav.DeleteConfirmedContactAsync(accountId, contactId, etag, confirmedDisplayName, cancellationToken);
+        return JsonSerializer.Serialize(new { success = true, accountId, contactId });
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = true, Idempotent = false),
      Description("Edit one CardDAV contact only on explicit request. Use the id and etag from get_contact_details. Omit unchanged fields. Each supplied emailAddresses or phoneNumbers list replaces that entire list. Preserve existing entries when adding. On conflict read again and confirm changes.")]
     public async Task<string> UpdateContact(string accountId, string contactId, string etag,
         string? displayName = null, string? givenName = null, string? surname = null,

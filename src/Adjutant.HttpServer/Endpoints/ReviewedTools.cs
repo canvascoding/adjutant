@@ -22,6 +22,7 @@ internal static class ReviewedTools
                 or "get_emails" or "list_mail_folders" or "search_emails" or "get_email_details" => true,
             "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details"
                 => principal?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") == true,
+            "delete_contact" => profile.CanDeleteContacts(principal),
             "create_contact" or "update_contact" => profile.CanEditContacts(principal),
             "get_email_attachment" or "export_attachment" => profile.Export || profile.CanWrite(principal),
             "create_draft" or "create_response_draft" or "update_draft" or "send_draft"

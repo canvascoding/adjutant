@@ -565,6 +565,27 @@ public sealed class DavProviderService : IDavProviderService
         EnsureHttpSuccess(put, "update contact");
     }
 
+    internal async Task DeleteConfirmedContactAsync(string accountId, string contactId, string etag,
+        string confirmedDisplayName, CancellationToken cancellationToken)
+    {
+        var cfg = await ResolveConfigAsync(accountId);
+        EnsureContacts(cfg);
+        var entry = EntryUri(cfg, DavServiceKind.CardDav);
+        var (href, book) = await ResolveContactResourceAsync(cfg, contactId, cancellationToken);
+        if (!book.CanWrite)
+            throw new ProviderOperationException("Address book is not writable.");
+        var get = await _http.GetAsync(href, cfg.Username, cfg.Password, cfg.Preset,
+            DavServiceKind.CardDav, entry, cancellationToken);
+        EnsureHttpSuccess(get, "get contact for deletion");
+        if (get.FinalUri != href || get.StrongEtag is null || get.Etag != etag ||
+            VCardMapper.ToContact(get.Body, accountId, contactId, get.Etag, AddressBookName(book)).DisplayName != confirmedDisplayName)
+            throw new ProviderOperationException("Contact changed or unverified. Read and confirm again.");
+        var del = await _http.DeleteAsync(href, cfg.Username, cfg.Password, cfg.Preset,
+            DavServiceKind.CardDav, entry, ifMatch: get.StrongEtag, cancellationToken);
+        if (del.StatusCode is not (HttpStatusCode.NoContent or HttpStatusCode.OK))
+            throw new ProviderOperationException("Deletion not confirmed. Check the contact before proceeding.");
+    }
+
     public async Task DeleteContactAsync(
         string accountId, string contactId, CancellationToken cancellationToken = default)
     {

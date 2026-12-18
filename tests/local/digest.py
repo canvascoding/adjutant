@@ -49,6 +49,17 @@ class Dav(BaseHTTPRequestHandler):
             self.send_response((204 if exists else 201) if valid else 412)
             self.end_headers()
             return
+        if self.command in ("GET", "DELETE") and name not in CARDS:
+            self.send_error(404)
+            return
+        if self.command == "DELETE":
+            assert name not in ("one.vcf", "two.vcf")
+            valid = self.headers.get("If-Match") == '"'+md5(CARDS[name])+'"'
+            if valid:
+                del CARDS[name]
+            self.send_response(204 if valid else 412)
+            self.end_headers()
+            return
         if self.command == "GET":
             self.send_response(200)
             self.send_header("ETag", '"'+md5(CARDS[name])+'"')
@@ -125,7 +136,7 @@ class Dav(BaseHTTPRequestHandler):
           <d:response><d:href>{href}</d:href><d:propstat><d:prop>{prop}</d:prop>
           <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>""".encode())
 
-    do_PROPFIND = do_REPORT = do_GET = do_PUT = read_calendar
+    do_PROPFIND = do_REPORT = do_GET = do_DELETE = do_PUT = read_calendar
 
 
 server = ThreadingHTTPServer(("0.0.0.0", 443), Dav)
