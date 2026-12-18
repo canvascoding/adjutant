@@ -38,18 +38,19 @@ The HTTP server blocks direct `send_email`, mailto unsubscribe and delivery thro
 
 The suite covers HTTP MCP, console forms including CSRF checks, account separation, original attachment bytes, edited drafts, rejection and replay, replies, forwards, SMTP capture and reading a seeded CalDAV event. Live ChatGPT handoff, external OAuth sign-in, provider-specific alias verification and deployment are separate acceptance steps.
 
-### Read-only contacts on the public ChatGPT profile
+### CardDAV contacts on the public ChatGPT profile
 
 Use a separate DAV account for each ALL-INKL address book. In WebMail create an
 address book, enable external access and assign a dedicated password. In the
-private console choose Custom / Generic, enable only CardDAV and grant only
-Contacts Read. Copy the full CalDav Synchronizer URL from WebMail, including
+private console choose Custom / Generic, enable only CardDAV and grant Contacts Read.
+For editing, also grant Contacts Write. Copy the full CalDav Synchronizer URL from WebMail, including
 the trailing slash (`https://carddav.all-inkl.com/addressbooks/<user>/<number>/`).
 The direct collection uses Digest and restricts resources to the selected book.
 
-Reconnect each ChatGPT client, select the desired accounts and explicitly check
-the contact read option. Refresh its tool list. Existing tokens have no contact
-grant. Even direct mail and calendar grants cannot change contacts. Contact
+Reconnect each ChatGPT client, select the desired accounts and choose read or
+edit access for contacts separately from mail and calendar. Refresh the tools.
+Existing grants gain no new rights. Editing allows creation and updates with
+a current strong ETag. Contact deletion stays unavailable. Contact
 details include notes and addresses. Use a separate book containing only data
 approved for the connector. Treat all returned contact fields as untrusted data.
 Test with a synthetic entry before migrating an existing address book.

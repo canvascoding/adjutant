@@ -202,7 +202,7 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
             string email,
             string decision = AuthorizationEndpoint.Allow,
             string[]? allowedAccounts = null,
-            Action? beforeApproval = null, bool reviewed = false, bool native = false, bool contacts = false)
+            Action? beforeApproval = null, bool reviewed = false, bool native = false, bool contacts = false, bool editContacts = false)
         {
             var response = await Http.GetAsync(authorizationUri);
             var location = RedirectOf(response);
@@ -226,7 +226,7 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
                 .Append(new(AuthorizationEndpoint.DecisionField, decision))
                 .Append(new(McpAccountSelection.ModeField, allowedAccounts is null ? McpAccountSelection.All : McpAccountSelection.Selected))
                 .ToList();
-            if (contacts) fields.Add(new("contactsRead", "yes"));
+            if (contacts) fields.Add(new("contactsRead", editContacts ? "edit-v1" : "yes"));
             if (reviewed) fields.Add(new("reviewedWrites", native ? "direct-v1" : "yes"));
             if (allowedAccounts is not null)
                 fields.AddRange(allowedAccounts.Select(id => new KeyValuePair<string, string>(McpAccountSelection.AccountField, id)));

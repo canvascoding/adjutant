@@ -139,16 +139,22 @@
                     </fieldset>
                     @if (Hardened)
                     {
-                        <label class="d-block mb-3">
-                            <input type="checkbox" name="contactsRead" value="yes" />
-                            Kontakte der ausgewählten Konten lesen und durchsuchen.
-                            Kontakte können auch im Direktmodus weder erstellt noch geändert oder gelöscht werden.
-                        </label>
+                        <fieldset class="mb-3">
+                            <legend class="fs-6 fw-semibold">Kontakte der ausgewählten Konten</legend>
+                            <label class="d-block"><input type="radio" name="contactsRead" value="none" checked /> Kein Zugriff</label>
+                            <label class="d-block"><input type="radio" name="contactsRead" value="yes" /> Nur lesen und durchsuchen</label>
+                            @if (HttpContext.RequestServices.GetRequiredService<PublicProfile>().NativeWrites)
+                            {
+                                <label class="d-block"><input type="radio" name="contactsRead" value="edit-v1" />
+                                    <strong>Kontakte lesen, anlegen und bearbeiten</strong></label>
+                                <small>ChatGPT kann CardDAV-Kontakte direkt ändern. Das Löschen von Kontakten bleibt gesperrt.</small>
+                            }
+                        </fieldset>
                     }
                     @if (HttpContext.RequestServices.GetService<PublicProfile>()?.ReviewedWrites == true)
                     {
                         <fieldset class="mb-3">
-                            <legend class="fs-6 fw-semibold">Berechtigungen für die ausgewählten Konten</legend>
+                            <legend class="fs-6 fw-semibold">E-Mail und Kalender der ausgewählten Konten</legend>
                             <label class="d-block mb-2">
                                 <input type="radio" name="reviewedWrites" value="read" checked />
                                 Nur lesen

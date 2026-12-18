@@ -142,6 +142,8 @@ internal static class ChatGptReadResults
             }), null, "Draft sent."),
             ["import_chatgpt_file"] = Result(new { attachmentId = str, name = str, contentType = str,
                 size = new { type = "integer" }, sha256 = str, expiresAt = str }, null, "File imported."),
+            ["create_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact created."),
+            ["update_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact updated."),
             ["list_address_books"] = Result(new { accountId = str, addressBooks = strings }, "addressBooks", "address books"),
             ["get_contacts"] = contactList,
             ["search_contacts"] = contactList,

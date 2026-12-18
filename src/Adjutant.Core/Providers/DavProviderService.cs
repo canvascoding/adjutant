@@ -522,7 +522,7 @@ public sealed class DavProviderService : IDavProviderService
 
         var put = await _http.PutAsync(
             href, cfg.Username, cfg.Password, vcard, "text/vcard; charset=utf-8",
-            cfg.Preset, DavServiceKind.CardDav, entry, ifMatch: null, cancellationToken);
+            cfg.Preset, DavServiceKind.CardDav, entry, ifMatch: null, cancellationToken, createOnly: true);
         EnsureHttpSuccess(put, "create contact");
 
         return DavResourceId.Encode(href);
@@ -551,11 +551,17 @@ public sealed class DavProviderService : IDavProviderService
             DavServiceKind.CardDav, entry, cancellationToken);
         EnsureHttpSuccess(get, "get contact for update");
 
+        // An explicit version must match the current strong server tag. Never forward a
+        // caller-controlled If-Match header, including wildcards or multiple alternatives.
+        if (etag is not null && (get.StrongEtag is null || get.Etag != etag || get.FinalUri != href))
+            throw new ProviderOperationException("Contact changed or lacks a strong version. Read it again before editing.");
         var updated = VCardMapper.ApplyUpdates(get.Body, displayName, givenName, surname,
             emailAddresses, phoneNumbers, jobTitle, companyName, notes);
         var put = await _http.PutAsync(
             href, cfg.Username, cfg.Password, updated, "text/vcard; charset=utf-8",
-            cfg.Preset, DavServiceKind.CardDav, entry, ifMatch: etag ?? get.Etag, cancellationToken);
+            cfg.Preset, DavServiceKind.CardDav, entry, ifMatch: get.StrongEtag ?? get.Etag, cancellationToken);
+        if (put.StatusCode == HttpStatusCode.PreconditionFailed)
+            throw new ProviderOperationException("Contact changed during editing. Read it again before editing.");
         EnsureHttpSuccess(put, "update contact");
     }
 

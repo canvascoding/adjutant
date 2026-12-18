@@ -14,6 +14,9 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
     internal static bool IsPrivate(HttpContext? context) => context?.Items[PrivatePeer] is true;
     internal bool ReviewedWrites { get; init; }
     internal bool NativeWrites { get; init; }
+    internal bool CanEditContacts(System.Security.Claims.ClaimsPrincipal? principal) =>
+        NativeWrites && principal?.HasClaim(AuthorizationEndpoint.ContactsClaim, "yes") == true &&
+        principal.HasClaim(AuthorizationEndpoint.ContactWriteClaim, "yes");
     internal const string NativeGrant = "chatgpt-direct-v1";
     internal bool IsNative(System.Security.Claims.ClaimsPrincipal? principal) =>
         NativeWrites && principal?.FindFirst(AuthorizationEndpoint.ProfileClaim)?.Value == NativeGrant;

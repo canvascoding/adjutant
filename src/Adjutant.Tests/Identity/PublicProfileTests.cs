@@ -206,9 +206,10 @@ public sealed class PublicProfileTests
         var all = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner);
         StringAssert.Contains(all.Query, "invalid_request");
         var lab = (export || reviewed) && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
+        var editContacts = native || (writes && !reviewed);
         var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
             allowedAccounts: lab ? ["own", "digest", "book"] : ["own", "book"], reviewed: reviewed, native: native,
-            contacts: export || reviewed);
+            contacts: export || reviewed || editContacts, editContacts: editContacts);
         StringAssert.Contains(browser.ConsentPage, "contactsRead");
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
@@ -228,8 +229,17 @@ public sealed class PublicProfileTests
         var schemas = Result(body).GetProperty("tools").EnumerateArray()
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
-        var contacts = export || reviewed;
-        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0), schemas.Count);
+        var contacts = export || reviewed || editContacts;
+        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0), schemas.Count);
+        Assert.AreEqual(writes, browser.ConsentPage.Contains("edit-v1"));
+        foreach (var name in new[] { "create_contact", "update_contact" })
+        {
+            Assert.AreEqual(editContacts, schemas.ContainsKey(name));
+            if (!editContacts) continue;
+            var tool = Result(body).GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").GetString() == name);
+            Assert.IsFalse(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
+            Assert.IsTrue(tool.GetProperty("inputSchema").GetProperty("required").EnumerateArray().Any(k => k.GetString() == "accountId"));
+        }
         foreach (var name in new[] { "list_address_books", "get_contacts", "search_contacts", "get_contact_details" })
         {
             Assert.AreEqual(contacts, schemas.ContainsKey(name));
@@ -260,6 +270,7 @@ public sealed class PublicProfileTests
         Assert.AreEqual(export || reviewed, body.Contains("\"name\":\"export_attachment\""));
         foreach (var tool in new[] { "create_contact", "update_contact", "delete_contact", "delete_email", "bulk_move_emails", "send_email", "delete_draft", "delete_event", "unsubscribe_from_email", "create_attachment_upload_link" })
         {
+            if (editContacts && tool is "create_contact" or "update_contact") continue;
             if (native && tool == "send_email") continue;
             Assert.IsFalse(body.Contains($"\"name\":\"{tool}\""));
             var call = await (await Rpc(http, access, tool)).Content.ReadAsStringAsync();
@@ -270,8 +281,8 @@ public sealed class PublicProfileTests
         Assert.AreEqual(lab ? 3 : 2, listed.GetArrayLength());
         var book = listed.EnumerateArray().Single(a => a.GetProperty("accountId").GetString() == "book");
         Assert.AreEqual(contacts, book.GetProperty("permissions").GetProperty("contactsRead").GetBoolean());
-        Assert.IsFalse(book.GetProperty("permissions").GetProperty("contactsWrite").GetBoolean());
-        if (contacts) Assert.IsTrue(book.GetProperty("capabilities")[0].GetProperty("readOnly").GetBoolean());
+        Assert.AreEqual(editContacts, book.GetProperty("permissions").GetProperty("contactsWrite").GetBoolean());
+        if (contacts) Assert.AreEqual(!editContacts, book.GetProperty("capabilities")[0].GetProperty("readOnly").GetBoolean());
         var mail = listed.EnumerateArray().Single(a => a.GetProperty("accountId").GetString() == "own");
         Assert.AreEqual(reviewed, mail.GetProperty("permissions").GetProperty("emailDraft").GetBoolean());
         Assert.AreEqual(reviewed, mail.GetProperty("permissions").GetProperty("emailSend").GetBoolean());
@@ -470,7 +481,7 @@ public sealed class PublicProfileTests
         var books = await Call("list_address_books", new { accountId = "book" });
         Assert.AreEqual("Testbuch", books.GetProperty("addressBooks")[0].GetString());
         var cards = (await Call("get_contacts", new { accountId = "book" })).GetProperty("contacts");
-        Assert.AreEqual(2, cards.GetArrayLength());
+        Assert.AreEqual(2, cards.EnumerateArray().Count(c => c.GetProperty("displayName").GetString() != "Test Person"));
         var found = (await Call("search_contacts", new { accountId = "book", query = "Colegio" })).GetProperty("contacts");
         Assert.AreEqual(1, found.GetArrayLength());
         var person = await Call("get_contact_details", new { accountId = "book", contactId = found[0].GetProperty("id").GetString() });
@@ -479,6 +490,28 @@ public sealed class PublicProfileTests
         Assert.AreEqual("Testbuch", person.GetProperty("addressBookName").GetString());
         var byMail = await Call("search_contacts", new { query = "alt@local.test" });
         Assert.AreEqual(1, byMail.GetProperty("contacts").GetArrayLength());
+        if (schemas.ContainsKey("create_contact"))
+        {
+            async Task Reject(string name, object args)
+            {
+                var response = await (await Rpc(http, access, name, args: args)).Content.ReadAsStringAsync();
+                Assert.IsTrue(Result(response).GetProperty("isError").GetBoolean());
+            }
+            await Reject("create_contact", new { accountId = "own", displayName = "Blocked" });
+            await Reject("create_contact", new { accountId = "book", displayName = "Blocked", addressBookName = "Unknown" });
+            var added = await Call("create_contact", new { accountId = "book", displayName = "Test Person",
+                emailAddresses = new[] { "new@local.test" }, addressBookName = "Testbuch" });
+            var contactId = added.GetProperty("contactId").GetString();
+            var target = new { accountId = "book", contactId };
+            var initial = await Call("get_contact_details", target);
+            var etag = initial.GetProperty("etag").GetString();
+            await Reject("update_contact", new { accountId = "book", contactId, etag = "*", notes = "Blocked" });
+            await Call("update_contact", new { accountId = "book", contactId, etag, companyName = "Test GmbH" });
+            await Reject("update_contact", new { accountId = "book", contactId, etag, companyName = "Stale" });
+            var savedContact = await Call("get_contact_details", target);
+            Assert.AreEqual("Test GmbH", savedContact.GetProperty("companyName").GetString());
+            Assert.AreEqual("new@local.test", savedContact.GetProperty("emailAddresses")[0].GetProperty("Address").GetString());
+        }
         var cal = (await Call("list_calendars", new { accountId = "digest" })).GetProperty("calendars")[0];
         var calendarId = cal.GetProperty("id").GetString();
         var events = await Call("get_calendar_events", new { accountId = "digest", calendarId,

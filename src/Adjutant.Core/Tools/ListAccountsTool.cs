@@ -12,6 +12,7 @@ namespace Adjutant.Core.Tools;
 /// <summary>Report the restricted HTTP tool set in account capabilities.</summary>
 public sealed class ReadOnlyAccess(Security.IMcpCallerContextAccessor? caller = null)
 {
+    internal bool CanWriteContacts => CanReadContacts && caller?.Current.ContactsWrite == true;
     internal bool CanReadContacts => caller?.Current.ContactsRead == true;
     internal bool CanWrite => caller?.Current is { ReviewedWrites: true } or { NativeWrites: true };
 }
@@ -27,6 +28,8 @@ public sealed class ListAccountsTool(
 {
     private bool CanWrite => readOnly?.CanWrite == true;
     private static bool Dav(AccountInfo a) => a.Provider.ToLowerInvariant() is "dav" or "caldav";
+    private bool CanEditContacts(AccountInfo a) => readOnly is null ||
+        (readOnly.CanWriteContacts && a.Permissions.ContactsRead && a.Provider.ToLowerInvariant() is "dav" or "carddav" or "caldav");
     private bool CanEditCalendar(AccountInfo a) => CanWrite && Dav(a) && a.Permissions.CalendarRead;
 
     [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true), Description("List the enabled accounts with their capabilities and permissions. Disabled accounts are left out unless includeDisabled is true; they are never queried by tools that fan out over all accounts. Returns accountId, provider, displayName, domains, enabled, capabilities (calendar, email, contacts), and permissions (emailRead, emailDraft, emailSend, calendarRead, calendarWrite, contactsRead, contactsWrite) for each. Permissions are what the account actually allows — a false value means every tool needing it will be refused for that account, so pick an account whose permissions cover the operation. Use the accountId values when calling other tools to scope operations to a specific account. An account with emailDraft true and emailSend false wants drafts for the user to review (create_draft, create_response_draft) instead of send_email.")]
@@ -56,7 +59,7 @@ public sealed class ListAccountsTool(
                     status = AccountActivity.Describe(AccountActivity.Check(a)),
                     capabilities = AccountCapabilities.GetCapabilities(a)
                         .Where(c => readOnly is null || c.Name != "contacts" || (readOnly.CanReadContacts && a.Permissions.ContactsRead))
-                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly || (readOnly is not null && (!CanWrite || c.Name == "contacts")) ||
+                        .Select(c => new { name = c.Name, readOnly = c.ReadOnly || (readOnly is not null && (c.Name == "contacts" ? !CanEditContacts(a) : !CanWrite)) ||
                             (approvals is not null && c.Name == "calendar" && !CanEditCalendar(a)) ||
                             (CanWrite && c.Name == "email" && Sender(a) is null) }),
                     permissions = Describe(AccountCapabilities.GetEffectivePermissions(a), a)
@@ -90,6 +93,6 @@ public sealed class ListAccountsTool(
         calendarRead = permissions.CalendarRead,
         calendarWrite = permissions.CalendarWrite && (approvals is null || CanEditCalendar(account)),
         contactsRead = (readOnly is null || readOnly.CanReadContacts) && permissions.ContactsRead,
-        contactsWrite = readOnly is null && permissions.ContactsWrite
+        contactsWrite = CanEditContacts(account) && permissions.ContactsWrite
     };
 }

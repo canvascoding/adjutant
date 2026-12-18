@@ -36,19 +36,30 @@ CARDS = {name: ("BEGIN:VCARD\nVERSION:3.0\n"+fields+"\nEND:VCARD\n").replace("\n
 
 
 class Dav(BaseHTTPRequestHandler):
-    def read_contacts(self, body):
+    def contacts(self, body):
         assert self.headers["Host"] == "carddav.all-inkl.com"
+        name = self.path.removeprefix(BOOK)
+        if self.command == "PUT":
+            assert name.endswith(".vcf") and "/" not in name and name not in ("one.vcf", "two.vcf")
+            exists = name in CARDS
+            valid = (self.headers.get("If-Match") == '"'+md5(CARDS[name])+'"' if exists
+                     else self.headers.get("If-None-Match") == "*")
+            if valid:
+                CARDS[name] = body.decode()
+            self.send_response((204 if exists else 201) if valid else 412)
+            self.end_headers()
+            return
         if self.command == "GET":
-            assert self.path == BOOK+"one.vcf"
             self.send_response(200)
+            self.send_header("ETag", '"'+md5(CARDS[name])+'"')
             self.send_header("Content-Type", "text/vcard")
             self.end_headers()
-            self.wfile.write(CARDS["one.vcf"].encode())
+            self.wfile.write(CARDS[name].encode())
             return
         assert self.path == BOOK
         if self.command == "PROPFIND":
             assert self.headers["Depth"] == "0"
-            props = {BOOK: "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Testbuch</d:displayname>"}
+            props = {BOOK: "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Testbuch</d:displayname><d:current-user-privilege-set><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>"}
         else:
             assert self.command == "REPORT" and b"addressbook-query" in body
             props = {BOOK+n: f"<c:address-data>{v}</c:address-data>" for n, v in CARDS.items()}
@@ -77,7 +88,7 @@ class Dav(BaseHTTPRequestHandler):
         ha2 = md5(f"{self.command}:{self.path}")
         assert props["response"] == md5(f"{ha1}:lab-nonce:{props['nc']}:{props['cnonce']}:auth:{ha2}")
         if self.path.startswith(BOOK):
-            return self.read_contacts(body)
+            return self.contacts(body)
         href = ROOT
         if self.command == "PROPFIND":
             assert self.path == ROOT and self.headers["Depth"] == "0" and b"resourcetype" in body
