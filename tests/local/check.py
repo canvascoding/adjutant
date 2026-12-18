@@ -12,6 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from http.cookiejar import CookieJar
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPCookieProcessor, urlopen
@@ -149,7 +150,7 @@ def native_schema(tool):
     schema = tool["inputSchema"]
     assert schema["required"] == ["file"]
     obj = schema["properties"]["file"]
-    assert obj["type"] == "object"
+    assert obj["type"] == "object" and obj["additionalProperties"] is False
     assert set(obj["required"]) == {"download_url", "file_id"}
     assert set(obj["properties"]) == {"download_url", "file_id", "mime_type", "file_name"}
     assert all(field["type"] == "string" for field in obj["properties"].values())
@@ -192,6 +193,8 @@ def native_files():
         assert "name" in rejected(reference("original", file_name=name))
     rejected(dict(download_url=reference("original")["download_url"]))
     rejected(dict(file_id="test"))
+    rejected(reference("original", unexpected="invalid"))
+    assert "Missing native HTTPS" in rejected(dict(file_id="test", download_url="sandbox:/mnt/data/test.png"))
     for path in ["empty", "expired", "redirect", "partial"]:
         rejected(reference(path))
     for path in ["oversize", "unbounded"]:
@@ -228,6 +231,19 @@ def native_files():
     print("PASS native input contract, metadata fallback and byte-identical single-use HTTPS download")
 
     alice = dict(accountId="alice")
+    image = Path("/fixture.png").read_bytes()
+    uploaded = call(tool, file=reference("image", file_name="test.png"))
+    assert uploaded["sha256"] == hashlib.sha256(image).hexdigest().upper()
+    assert uploaded["contentType"] == "image/png"
+    draft = call("create_draft", **alice, subject="PNG roundtrip", to=["target@local.test"],
+                 body="Attachment", attachments=[dict(attachmentId=uploaded["attachmentId"])])
+    saved = call("get_email_details", **alice, emailId=draft["emailId"])
+    assert saved["isDraft"] and saved["hasAttachments"]
+    part, = saved["attachments"]
+    assert part["name"] == "test.png" and part["contentType"] == "image/png"
+    download_once(call("get_email_attachment", **alice, emailId=saved["id"], attachmentId=part["attachmentId"]), image)
+    print("PASS signed PNG import → IMAP draft → byte-identical single-use MCP export")
+
     d = call("create_draft", **alice, subject="native", to=["target@local.test"], body="<p>Files</p>")
     d = call("update_draft", **alice, draftId=d["draftId"],
              attachments=[dict(attachmentId=f["attachmentId"]) for f in (file, fallback)])

@@ -30,6 +30,20 @@ public class ChatGptFilesTests
     }
 
     [TestMethod]
+    [DataRow("sandbox:/mnt/data/private.png", "Missing native HTTPS")]
+    [DataRow("https://chatgpt.com/private?sig=secret", "Host not enabled")]
+    [DataRow("https://files.oaiusercontent.com.evil.test/private", "Host not enabled")]
+    [DataRow("https://secret@files.oaiusercontent.com/private", "Unsafe URL")]
+    [DataRow("https://files.oaiusercontent.com:444/private", "Unsafe URL")]
+    public void RejectionDoesNotEchoSignedData(string input, string reason)
+    {
+        var error = Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(input, Hosts));
+        StringAssert.Contains(error.Message, reason);
+        Assert.IsFalse(error.Message.Contains("private") || error.Message.Contains("secret") ||
+            error.Message.Contains("evil.test"));
+    }
+
+    [TestMethod]
     public async Task SizeLimitIsInclusiveAndAppliesWithoutLengthHeader()
     {
         byte[] data = [1, 0, 255, 42];

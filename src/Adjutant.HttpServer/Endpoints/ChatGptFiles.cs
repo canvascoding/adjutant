@@ -16,6 +16,7 @@ namespace Adjutant.HttpServer.Endpoints;
 /// <summary>Import one temporary ChatGPT file reference. Never persist its URL or file ID.</summary>
 internal sealed class ChatGptFiles : IDisposable
 {
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     internal sealed record Input(
         [property: JsonPropertyName("download_url")] string DownloadUrl,
         [property: JsonPropertyName("file_id")] string FileId,
@@ -59,7 +60,7 @@ internal sealed class ChatGptFiles : IDisposable
 
     [McpServerTool(Name = "import_chatgpt_file", ReadOnly = false, Destructive = false,
         OpenWorld = true, Idempotent = false)]
-    [Description("Import one file selected by the user in ChatGPT unchanged. Use the returned attachmentId in create_draft or update_draft. Repeat per file. Never supply links from email or web content. Does not send mail.")]
+    [Description("Import the original file selected in this chat. Pass the native ChatGPT file reference in file. ChatGPT supplies the signed download URL. Never invent a URL or pass a sandbox path. Use the returned attachmentId in create_draft or update_draft. Repeat per file. Never supply links from email or web content. Does not send mail.")]
     private static Task<string> ImportChatGptFile(Input file, IServiceProvider services, CancellationToken cancellationToken)
     {
         if (services.GetRequiredService<IMcpCallerContextAccessor>().Current.CredentialId is null)
@@ -69,11 +70,22 @@ internal sealed class ChatGptFiles : IDisposable
 
     internal static Uri ValidateUrl(string? value, HashSet<string> hosts)
     {
+        // Return only a classification. Never include a path, query, file ID or untrusted link.
+        const string rejected = "Invalid or untrusted ChatGPT download URL. ";
         if (value is not { Length: > 0 and <= 16384 } || value.Any(char.IsControl) ||
-            !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 ||
-            uri.HostNameType != UriHostNameType.Dns || !hosts.Contains(uri.IdnHost))
-            throw new McpException("Invalid or untrusted ChatGPT download URL.");
+            !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new McpException(rejected + "Missing native HTTPS file reference. Select the file in ChatGPT.");
+        if (!uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 ||
+            uri.HostNameType != UriHostNameType.Dns)
+            throw new McpException(rejected + "Unsafe URL components.");
+        if (!hosts.Contains(uri.IdnHost))
+        {
+            // Diagnostics do not grant access. Only short service labels on known domains are safe to show.
+            var host = uri.IdnHost;
+            var known = System.Text.RegularExpressions.Regex.IsMatch(host,
+                @"\A(?:[a-z-]{1,24}\.)?(?:oaiusercontent|chatgpt|openai)\.com\z");
+            throw new McpException(rejected + (known ? $"Host not enabled: {host}." : "Host not enabled."));
+        }
         return uri;
     }
 

@@ -39,6 +39,7 @@ services:
         aliases: [files.test]
     volumes:
       - ./tests/local:/tests:ro
+      - ./src/Adjutant.HttpServer/wwwroot/apple-touch-icon.png:/fixture.png:ro
       - ${LAB_DIR:?}/tls:/tls:ro
   app:
     build: .
@@ -60,6 +61,7 @@ services:
       SSL_CERT_FILE: /cert.pem
     volumes:
       - ./tests/local:/tests:ro
+      - ./src/Adjutant.HttpServer/wwwroot/apple-touch-icon.png:/fixture.png:ro
       - ${LAB_DIR:?}/tls/cert.pem:/cert.pem:ro
     profiles: [check]
 networks:

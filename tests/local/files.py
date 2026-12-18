@@ -1,9 +1,11 @@
 """Fake signed download endpoint for the private Docker test network."""
+from pathlib import Path
 import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+IMAGE = Path("/fixture.png").read_bytes()
 DATA = bytes(range(256)) * 5000
 LIMIT = 10 * 1024 * 1024
 
@@ -42,10 +44,10 @@ class Download(BaseHTTPRequestHandler):
             return
         if path == "/expired":
             return self.send_error(403)
-        body = {"/original": DATA, "/fallback": b"fallback", "/empty": b"",
+        body = {"/image": IMAGE, "/original": DATA, "/fallback": b"fallback", "/empty": b"",
                 "/unnamed": b"unnamed", "/partial": b"incomplete"}.get(path)
         self.send_response(206 if path == "/partial" else 200)
-        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Type", "image/png" if path == "/image" else "application/octet-stream")
         if path == "/fallback":
             self.send_header("Content-Disposition", 'attachment; filename="fallback.bin"')
         if path != "/unbounded":
