@@ -1,10 +1,16 @@
 # Persönlicher ChatGPT-Zugang und lokales Sicherheitsaudit
 
-Stand 18. Dezember 2026 · Phase 4a bis 4c · lokale Tests mit synthetischen Konten
+Stand 18. Dezember 2026 · Phase 4a bis 4d · synthetische Konten
 
 **Für Staging vorbereitet. Die Standardkonfiguration bleibt privat.** Das neue HTTP-Profil wird ausdrücklich eingeschaltet. Ein fehlender Schalter lässt die bisherigen Funktionen einschließlich API-Schlüsseln, Ersteinrichtung und Schreibwerkzeugen aktiv. Der stdio-Server bleibt unverändert. Kein paralleler Zugriff per stdio auf dieselben Daten. Vor dem Öffnen einer Route die wirksame Konfiguration und den HTTP-Zugriff prüfen.
 
-## Konfiguration für späteres Staging
+## Staging ohne Google
+
+ChatGPT verwendet OAuth mit diesem Server. Für die Anmeldung wird ein eigener Zugangscode verwendet. Das spätere IMAP- und SMTP-Passwort bleibt davon unabhängig. Die einzige Staging-Datenquelle ist eine lokale JSON-Demo mit einer Testmail und leerem Kalender. Die Adresse `owner@staging.invalid` bezeichnet intern den Besitzer. Sie empfängt keine Nachrichten.
+
+Im Staging-Profil die drei Google-Variablen aus dem folgenden Beispiel weglassen. Genau eine interne Adresse als `AllowedEmails__0` konfigurieren und `ADJUTANT_PublicProfile__LocalCodeSha256` als Runtime-Secret setzen. Erforderlich ist der SHA-256-Hexdigest über den ASCII-Text eines zufälligen 64-stelligen Hexcodes in Kleinbuchstaben ohne Zeilenumbruch. Den Code mit einem kryptografischen Zufallsgenerator aus 32 Bytes erzeugen. Keine selbst ausgedachten Passwörter verwenden. Der Code gehört ausschließlich in die Anmeldemaske am eigenen HTTPS-Host. Er wird weder als MCP-Schlüssel noch als Admin-Token akzeptiert. Der lokale Modus erlaubt keinen Admin-Proxy. Die Sitzung läuft nach zehn Minuten ab. Zur Sperrung den Digest durch den eines frisch generierten Codes ersetzen und den Container neu bereitstellen. Alte lokale Sitzungen und OAuth-Tokens passen dann nicht mehr zur Kennung.
+
+## Alternative mit Google
 
 Eine Instanz mit eigenem leerem Volume unter `/app/data`, internem Port 8080 und ohne Host-Port. Beispielwerte mit spitzen Klammern ersetzen. Geheimnisse ausschließlich in der geschützten Laufzeitkonfiguration hinterlegen.
 
@@ -24,7 +30,7 @@ ADJUTANT_AdminAuth__Providers__google__ClientId=<OIDC-Webclient>
 ADJUTANT_AdminAuth__Providers__google__ClientSecret=<Runtime-Secret>
 ```
 
-- Für die persönliche Instanz ist Google als einziger Anmeldeanbieter festgelegt. MFA beim Anbieter aktivieren. Exakte Rücksprungadresse des Webclients ist die externe Basis-URL plus `/admin/auth/signin/google`. Die Anmeldung verlangt eine verifizierte E-Mail und eine Benutzerkennung. Änderungen an Anmeldekonfiguration, Origin und Profil erfordern einen Neustart. Die Sperrung eines Benutzers wird bei der Tokenprüfung berücksichtigt.
+- In dieser Alternative ist Google der einzige Anmeldeanbieter. MFA beim Anbieter aktivieren. Exakte Rücksprungadresse des Webclients ist die externe Basis-URL plus `/admin/auth/signin/google`. Die Anmeldung verlangt eine verifizierte E-Mail und eine Benutzerkennung. Änderungen an Anmeldekonfiguration, Origin und Profil erfordern einen Neustart. Die Sperrung eines Benutzers wird bei der Tokenprüfung berücksichtigt.
 - Die optionale Variable `ADJUTANT_PublicProfile__AdminProxy` bezeichnet eine **andere, feste** Socket-IP eines nur privat erreichbaren Gateways, etwa über Tailscale. Ohne diese Variable bleibt die Verwaltung gesperrt. Derselbe Hostname und HTTPS gelten auf beiden Wegen. Die private Konsole verlangt weiterhin eine Anmeldung. Keine IP aus dem öffentlichen Pool als privaten Peer eintragen. Das Netz isolieren und Adresswiederverwendung verhindern. Ein zweiter Router im selben Traefik-Prozess reicht nicht.
 - Beide Gateways müssen eingehende Weiterleitungsheader bereinigen und den letzten Hop korrekt setzen. Automatische ASP.NET-Weiterleitung ausgeschaltet lassen. Der Server akzeptiert genau einen Hop. Nur lokale Healthchecks direkt zum Container. Außerhalb des Profils gelten nun die Standardvertrauensregeln von ASP.NET für Proxies.
 - [Traefik-Testkonfiguration](../tests/local/edge.yml) als Referenz für Limits und abgeschaltete Router-Accesslogs verwenden. Keine Zugangsdaten, Querys, Einmallinks, Referer oder Request-Bodies an Protokollierung und Monitoring übertragen. Auch Redirects, Fehler und nicht zugeordnete Anfragen am echten Gateway prüfen. HTTP vor der App abfangen. Öffentliche und private Router separat kontrollieren.
@@ -69,4 +75,4 @@ Der erste Aufruf führt die Linux-Suite und das abgeschottete Mail-Labor aus. De
 - Gitleaks 8.24.3 meldete im aktuellen Arbeitsstand keine Treffer. In der bisherigen Git-Historie blieben sieben Treffer in Beispieldateien und Templates. Keine produktiven Zugangsdaten bestätigt. Die Historie wurde nicht umgeschrieben.
 - NuGet meldete für sechs Projekte einschließlich transitiver Pakete keine bekannten Schwachstellen. Scalar, Docker-Basisimages und aktive Actions wurden festgelegt. Der geerbte Claude-Kommentarworkflow ist deaktiviert.
 - Trivy 0.69.3 mit lokalem Datenbankstand für Linux/amd64 meldete nach dem Update von perl-base 35 mittlere und fünf niedrige Paketbefunde, 23 verschiedene CVEs, keine hohen oder kritischen Treffer und keine ausgewiesene Fixversion für die übrigen Befunde. Die .NET-Erkennung warnte vor mehreren Wurzelprojekten in der deps.json. Image vor einem Release mit aktueller Datenbank erneut prüfen. Der AMD64-Container startete lokal als mcpuser und wies anonymes MCP mit 401 ab.
-- Die lokale Abnahme ersetzt keinen externen Penetrationstest. Es gab keinen Zugriff auf echte Postfächer, keine echte ChatGPT- oder Google-Verbindung und kein Deployment. Vor echten Daten stehen die Prüfung des realen Proxywegs inklusive Logs, die Anmeldung mit echter Weiterleitung, ein Datei-Rundlauf in ChatGPT und ein verschlüsseltes Backup mit isoliertem Restore aus. Das Volume enthält Daten und Schlüssel gemeinsam. Zugriff darauf entsprechend schützen.
+- Die lokale Abnahme ersetzt keinen externen Penetrationstest. Die lokalen Tests nutzten weder echte Postfächer noch eine echte ChatGPT- oder Google-Verbindung. Vor echten Daten stehen die Prüfung des realen Proxywegs inklusive Logs, die Anmeldung mit echter Weiterleitung, ein Datei-Rundlauf in ChatGPT und ein verschlüsseltes Backup mit isoliertem Restore aus. Das Volume enthält Daten und Schlüssel gemeinsam. Zugriff darauf entsprechend schützen.

@@ -42,7 +42,8 @@ internal sealed class RequireOwnerStillAllowed(
             (profile is not null && (grant != (profile.Export ? "read-export" : "read") ||
             !principal.HasPresenter(PublicProfile.Client) ||
             !principal.HasClaim(c => c.Type == McpAccountSelection.ClaimType) ||
-            principal.FindFirst(AuthorizationEndpoint.ProviderClaim)?.Value != AdminOidc.GoogleScheme)) ||
+            principal.FindFirst(AuthorizationEndpoint.ProviderClaim)?.Value != (profile.Local is null ? AdminOidc.GoogleScheme : LocalAccess.Scheme) ||
+            (profile.Local is not null && principal.FindFirst(AuthorizationEndpoint.AdminSubjectClaim)?.Value != profile.Local.Subject))) ||
             !IsStillAllowed(principal, availability.IsAvailable, adminAuth.CurrentValue, adminUsers, environment.IsDevelopment()))
         {
             context.Reject(

@@ -21,7 +21,7 @@
             <div class="text-center mb-4">
                 <i class="bi bi-calendar3 display-4 text-primary"></i>
                 <h3 class="mt-2">Adjutant</h3>
-                <p class="text-muted">Admin Console</p>
+                <p class="text-muted">@(Local is null ? "Admin Console" : "ChatGPT · Lokale Anmeldung")</p>
             </div>
 
             @if (_errorMessage is not null)
@@ -43,7 +43,19 @@
                 }
             }
 
-            @if (_tokenLoginAllowed)
+            @if (Local is not null && HttpContextAccessor.HttpContext?.User.Identity?.IsAuthenticated == true && ReturnUrl is null)
+            {
+                <p>Angemeldet. Starte die Verbindung jetzt in ChatGPT.</p>
+            }
+            else if (Local is not null)
+            {
+                <EditForm Model="Input" method="post" OnValidSubmit="HandleLocalAsync" FormName="local">
+                    <label for="local-code">Persönlicher Zugangscode</label>
+                    <input type="password" id="local-code" name="Input.Token" required maxlength="64" autocomplete="current-password" />
+                    <button class="btn btn-primary" type="submit">Anmelden</button>
+                </EditForm>
+            }
+            else if (_tokenLoginAllowed)
             {
                 @if (_providers.Count > 0)
                 {
@@ -134,6 +146,25 @@
             "claimexpired" => "That sign-in attempt expired. Please sign in again.",
             _ => "Sign-in failed. Please try again."
         };
+    }
+
+    private LocalAccess? Local => HttpContextAccessor.HttpContext?.RequestServices.GetService<PublicProfile>()?.Local;
+
+    private async Task HandleLocalAsync()
+    {
+        var http = HttpContextAccessor.HttpContext!;
+        var owner = AdminAuth.CurrentValue.AllowedEmails.Single();
+        if (Local is not { } local || !local.Verify(Input?.Token) || !AdminUsers.IsEnabled(owner))
+        {
+            _errorMessage = "Anmeldung fehlgeschlagen.";
+            return;
+        }
+        var principal = AdminSignInProcessor.BuildAdminPrincipal(owner, LocalAccess.Scheme, local.Subject);
+        await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal,
+            new AuthenticationProperties { AllowRefresh = false, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(10) });
+        var path = LocalReturnUrl.Sanitize(ReturnUrl);
+        Navigation.NavigateTo(path.StartsWith("/connect/authorize?", StringComparison.Ordinal)
+            ? path : "/admin/ui/login?ready=1", forceLoad: true);
     }
 
     private async Task HandleLoginAsync()

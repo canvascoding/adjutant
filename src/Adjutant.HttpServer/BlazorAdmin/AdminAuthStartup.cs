@@ -19,6 +19,8 @@ public static class AdminAuthStartup
         var config = app.Services.GetRequiredService<IOptionsMonitor<AdminAuthConfiguration>>().CurrentValue;
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Adjutant.AdminAuth");
 
+        // Local OAuth owners have no console privileges or claim flow.
+        if (app.Services.GetService<PublicProfile>()?.Local is not null) return;
         if (app.Services.GetService<PublicProfile>() is null)
             EnsureAdminToken(app.Services.GetRequiredService<IAdminTokenStore>(), logger, Console.Out);
 

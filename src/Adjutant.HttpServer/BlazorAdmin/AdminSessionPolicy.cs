@@ -140,6 +140,15 @@ public static class AdminSessionPolicy
             return;
 
         var services = context.HttpContext.RequestServices;
+        var local = services.GetService<Security.PublicProfile>()?.Local;
+        if ((local is not null && (user.FindFirstValue(AdminOidc.ProviderClaimType) != Security.LocalAccess.Scheme ||
+                                   user.FindFirstValue(ClaimTypes.NameIdentifier) != local.Subject)) ||
+            (local is null && user.FindFirstValue(AdminOidc.ProviderClaimType) == Security.LocalAccess.Scheme))
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
         var users = services.GetRequiredService<IAdminUserStore>();
         var reason = Evaluate(
             user,

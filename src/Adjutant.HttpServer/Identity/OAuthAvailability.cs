@@ -12,10 +12,12 @@ internal sealed class OAuthAvailability(
     IOptionsMonitor<AdjutantConfiguration> server,
     IOptionsMonitor<AdminAuthConfiguration> adminAuth,
     IAdminUserStore adminUsers,
-    IHostEnvironment environment)
+    IHostEnvironment environment, Security.PublicProfile? profile = null)
 {
     public bool IsAvailable =>
-        Evaluate(server.CurrentValue, adminAuth.CurrentValue, environment.IsDevelopment(),
+        profile?.Local is not null
+            ? server.CurrentValue.Mcp.RequireApiKey && server.CurrentValue.Mcp.EnableOAuth
+            : Evaluate(server.CurrentValue, adminAuth.CurrentValue, environment.IsDevelopment(),
             adminAuth.CurrentValue.HasReachableInstanceAdmin(adminUsers.List()));
 
     /// <summary>

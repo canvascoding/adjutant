@@ -1,4 +1,7 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Web;
@@ -21,11 +24,12 @@ public sealed class PublicProfileTests
     private const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-    private static AdjutantApp Start(bool export = false)
+    private static AdjutantApp Start(bool export = false, string? code = null)
     {
         var app = new AdjutantApp(new
         {
-            PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export },
+            PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export,
+                LocalCodeSha256 = code is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(code))) },
             Adjutant = new
             {
                 ExternalBaseUrl = Origin,
@@ -44,7 +48,7 @@ public sealed class PublicProfileTests
             AdminAuth = new
             {
                 AllowedEmails = new[] { AdjutantApp.Owner }, AllowTokenLogin = false,
-                Providers = new { google = new { Authority = "https://accounts.google.com", ClientId = "test", ClientSecret = "synthetic" } }
+                Providers = code is null ? new { google = new { Authority = "https://accounts.google.com", ClientId = "test", ClientSecret = "synthetic" } } : null
             }
         }, production: true);
         app.MetadataHost.Serve(new Uri(Client), JsonSerializer.Serialize(new
@@ -115,13 +119,37 @@ public sealed class PublicProfileTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Consent_tokens_tools_and_revoke(bool export)
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    public async Task Consent_tokens_tools_and_revoke(bool export, bool local)
     {
-        using var app = Start(export);
+        var code = local ? Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)) : null;
+        using var app = Start(export, code);
         using var http = Browser(app);
-        Assert.AreEqual("/connect/consent", (await app.Google.Login(http)).AbsolutePath);
+        if (code is null)
+            Assert.AreEqual("/connect/consent", (await app.Google.Login(http)).AbsolutePath);
+        else
+        {
+            var login = AdjutantApp.Browser.RedirectOf(await http.GetAsync(Authorize()));
+            Assert.AreEqual("/admin/ui/login", login.AbsolutePath);
+            var html = await http.GetStringAsync(login);
+            Assert.IsFalse(html.Contains("cdn.jsdelivr") || html.Contains("Sign in with Google"));
+            var csrf = Regex.Match(html, """name="__RequestVerificationToken" value="([^"]+)""").Groups[1].Value;
+            Assert.IsFalse(string.IsNullOrEmpty(csrf));
+            Task<HttpResponseMessage> Post(string input, string token) =>
+                http.PostAsync(login, new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["_handler"] = "local", ["Input.Token"] = input, ["__RequestVerificationToken"] = token
+                }));
+            Assert.AreEqual(HttpStatusCode.BadRequest, (await Post(code, "bad")).StatusCode);
+            var rejected = await (await Post(new string('f', 64), csrf)).Content.ReadAsStringAsync();
+            StringAssert.Contains(rejected, "Anmeldung fehlgeschlagen");
+            var success = AdjutantApp.Browser.RedirectOf(await Post(code, csrf));
+            Assert.AreEqual("/connect/authorize", success.AbsolutePath);
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, code)).StatusCode);
+            Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/admin/ui")).StatusCode);
+        }
         var browser = new AdjutantApp.Browser(http);
         var denied = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner, "deny");
         StringAssert.Contains(denied.Query, "access_denied");
