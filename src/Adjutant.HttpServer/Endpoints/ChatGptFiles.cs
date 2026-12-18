@@ -23,13 +23,41 @@ internal sealed class ChatGptFiles : IDisposable
         [property: JsonPropertyName("file_name")] string FileName = "",
         [property: JsonPropertyName("mime_type")] string MimeType = "");
 
-    // Exact services observed on native ChatGPT uploads. Azure Blob is multi-tenant.
+    // Azure storage accounts are multi-tenant. Only this verified account is a direct destination.
     private const string WebBlob = "oaisdmntprnortheu.blob.core.windows.net";
-    private const string PluginCdn = "sdmntprnortheu.oaiusercontent.com";
-    internal static HashSet<string> DownloadHosts(string[]? configured) =>
-        new(configured ?? ["files.oaiusercontent.com", WebBlob, PluginCdn], StringComparer.OrdinalIgnoreCase);
+    internal sealed class DownloadPolicy(string[]? configured)
+    {
+        private readonly HashSet<string> _exact = new(configured ?? ["files.oaiusercontent.com", WebBlob],
+            StringComparer.OrdinalIgnoreCase);
+        public bool Contains(string host) => _exact.Contains(host);
+        public bool RegionalDefaults => configured is null;
+    }
 
-    private readonly HashSet<string> _hosts;
+    internal static DownloadPolicy DownloadHosts(string[]? configured) => new(configured);
+
+    private static bool IsOpenAiCdn(string host)
+    {
+        const string suffix = ".oaiusercontent.com";
+        if (!host.EndsWith(suffix, StringComparison.Ordinal) || host == "files.oaiusercontent.com")
+            return false; // The original files endpoint has its own link format.
+        var label = host.AsSpan(..^suffix.Length);
+        return label.Length is >= 1 and <= 63 && label[0] != '-' && label[^1] != '-' &&
+            !label.StartsWith("xn--", StringComparison.Ordinal) &&
+            label.IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789-") < 0;
+    }
+
+    private static bool IsRegionalBlob(string host)
+    {
+        const string prefix = "oaisdmntpr";
+        const string suffix = ".blob.core.windows.net";
+        if (!host.StartsWith(prefix, StringComparison.Ordinal) || !host.EndsWith(suffix, StringComparison.Ordinal))
+            return false;
+        int length = host.Length - prefix.Length - suffix.Length;
+        return length is >= 2 and <= 14 && char.IsAsciiLetterLower(host[prefix.Length]) &&
+            host.AsSpan(prefix.Length, length).IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789") < 0;
+    }
+
+    private readonly DownloadPolicy _hosts;
     private readonly HttpClient _client;
     private readonly SemaphoreSlim _slots = new(4);
     private readonly int _limit;
@@ -73,27 +101,40 @@ internal sealed class ChatGptFiles : IDisposable
         return services.GetRequiredService<ChatGptFiles>().ImportAsync(file, cancellationToken);
     }
 
-    internal static Uri ValidateUrl(string? value, HashSet<string> hosts)
+    internal static Uri ValidateUrl(string? value, DownloadPolicy hosts)
     {
         // Return only a classification. Never include a path, query, file ID or untrusted link.
         const string rejected = "Invalid or untrusted ChatGPT download URL. ";
         if (value is not { Length: > 0 and <= 16384 } || value.Any(char.IsControl) ||
             !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             throw new McpException(rejected + "Missing native HTTPS file reference. Select the file in ChatGPT.");
-        if (!uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 ||
+        if (!value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || value.Contains('\\') ||
+            value.Any(char.IsWhiteSpace) || value.Contains('#') ||
+            value[8..].Split('/', '?')[0].Any(c => !char.IsAscii(c) || c is '@' or '%') ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 ||
             uri.HostNameType != UriHostNameType.Dns)
             throw new McpException(rejected + "Unsafe URL components.");
-        if (!hosts.Contains(uri.IdnHost))
+        var host = uri.IdnHost.ToLowerInvariant();
+        bool cdn = IsOpenAiCdn(host);
+        bool blob = IsRegionalBlob(host);
+        bool direct = hosts.Contains(host);
+        if (!direct && !(hosts.RegionalDefaults && (cdn || blob)))
             throw new McpException(rejected + "Host not enabled.");
-        if (uri.IdnHost is WebBlob or PluginCdn)
+        if (cdn || blob)
         {
             // Require a signed file URL. The storage service authenticates the signature and expiry.
             // Inspect the query without reconstructing the URI or changing its signed bytes.
             var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
             if (uri.AbsolutePath == "/" || !query.TryGetValue("sig", out var sig) || sig.Count != 1 || string.IsNullOrWhiteSpace(sig[0]) ||
-                !query.TryGetValue("se", out var expiry) || expiry.Count != 1 || string.IsNullOrWhiteSpace(expiry[0]))
+                !query.TryGetValue("se", out var expiry) || expiry.Count != 1 || !DateTimeOffset.TryParseExact(expiry[0],
+                    "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out var expires) || expires <= DateTimeOffset.UtcNow)
                 throw new McpException(rejected + "Expected a temporary signed file link.");
         }
+        // Never resolve or contact an inferred Azure account. Preserve the signed path and
+        // query on the OpenAI CDN only. A failed download has no fallback.
+        if (blob && !direct)
+            return new Uri("https://" + host[3..host.IndexOf('.')] + ".oaiusercontent.com" + uri.PathAndQuery);
         return uri;
     }
 

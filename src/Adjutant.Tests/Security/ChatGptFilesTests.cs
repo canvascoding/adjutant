@@ -6,32 +6,53 @@ namespace Adjutant.Tests.Security;
 [TestClass]
 public class ChatGptFilesTests
 {
-    private static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase) { "files.oaiusercontent.com" };
+    private static readonly ChatGptFiles.DownloadPolicy Hosts = ChatGptFiles.DownloadHosts(["files.oaiusercontent.com"]);
 
     [TestMethod]
     [DataRow("sdmntprnortheu.oaiusercontent.com")]
     [DataRow("oaisdmntprnortheu.blob.core.windows.net")]
-    public void NativeDownloadsRequireExactHostAndSignedFile(string host)
+    [DataRow("sdmntprwestus2.oaiusercontent.com")]
+    [DataRow("sdmntprcentralus.oaiusercontent.com")]
+    [DataRow("download-new3.oaiusercontent.com")]
+    public void NativeDownloadsRequireTrustedHostAndSignedFile(string host)
     {
         var hosts = ChatGptFiles.DownloadHosts(null);
-        var url = $"https://{host}/files/photo.webp?se=2030-01-01T10%3A00%3A00Z&sp=r&sig=a%2Bb%2Fc%3D";
+        var url = $"https://{host}/files/photo.webp?se=2099-01-01T10%3A00%3A00Z&sp=r&sig=a%2Bb%2Fc%3D";
         Assert.AreEqual(url, ChatGptFiles.ValidateUrl(url, hosts).AbsoluteUri);
         Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(url, ChatGptFiles.DownloadHosts(["files.test"])));
         foreach (var bad in new[] { url.Replace(host, "other." + host), url.Replace(host, host + ".example.org"),
             url.Replace("https://", "http://"), url.Replace(host, host + ":9443"), url.Replace(host, "user@" + host),
             url.Replace("/files/photo.webp", "/"), url.Split('?')[0], url.Replace("sig=", "ignored="),
-            url.Replace("se=", "missing="), url + "&sig=other", url + "#fragment" })
+            url.Replace("se=", "missing="), url + "&sig=other", url + "&se=other",
+            url.Replace("2099", "2001"), url.Replace("2099", "xxx"), url.Replace(host, "@" + host),
+            url.Replace(host, "ｓ" + host[1..]), url + "#fragment" })
             Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(bad, hosts));
     }
 
     [TestMethod]
+    public void NewAzureAccountsCanOnlyUseTheCorrespondingOpenAiCdn()
+    {
+        const string path = "/files/a%2Bb.png?se=2099-10-10T00%3A00%3A00.123Z&sig=a%2Bb%2Fc%3D";
+        const string source = "https://oaisdmntprwestus2.blob.core.windows.net" + path;
+        Assert.AreEqual("https://sdmntprwestus2.oaiusercontent.com" + path,
+            ChatGptFiles.ValidateUrl(source, ChatGptFiles.DownloadHosts(null)).AbsoluteUri);
+        Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(source, Hosts));
+        Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(source.Split('?')[0], ChatGptFiles.DownloadHosts(null)));
+    }
+
+    [TestMethod]
+    [DataRow("oaiusercontent.com")]
+    [DataRow("sdmntprwestus2.evil.oaiusercontent.com")]
+    [DataRow("sdmntprwestus2.oaiusercontent.com.")]
+    [DataRow("xn--bcher-kva.oaiusercontent.com")]
+    [DataRow("oaisdmntprwestus2.blob.core.windows.net.evil.test")]
     [DataRow("other.blob.core.windows.net")]
-    [DataRow("other.oaiusercontent.com")]
+    [DataRow("fakeoaiusercontent.com")]
     [DataRow("169.254.169.254")]
     public void SignedLookingQueriesDoNotAuthorizeOtherHosts(string host)
     {
         Assert.ThrowsExactly<McpException>(() => ChatGptFiles.ValidateUrl(
-            $"https://{host}/files/photo.webp?se=2030-01-01&sig=test", ChatGptFiles.DownloadHosts(null)));
+            $"https://{host}/files/photo.webp?se=2099-01-01T10:00:00Z&sig=test", ChatGptFiles.DownloadHosts(null)));
     }
 
     [TestMethod]
