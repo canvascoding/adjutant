@@ -6,6 +6,7 @@ namespace Adjutant.HttpServer.Security;
 /// <summary>Single local OAuth owner. Only use 32 random bytes encoded as lowercase hex. Never an API key.</summary>
 public sealed class LocalAccess
 {
+    internal const string PrivateClaim = "adjutant:private-console";
     internal const string Scheme = "local";
     private readonly byte[] _digest;
     internal string Subject { get; }

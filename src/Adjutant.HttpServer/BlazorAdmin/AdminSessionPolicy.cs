@@ -141,7 +141,8 @@ public static class AdminSessionPolicy
 
         var services = context.HttpContext.RequestServices;
         var local = services.GetService<Security.PublicProfile>()?.Local;
-        if ((local is not null && (user.FindFirstValue(AdminOidc.ProviderClaimType) != Security.LocalAccess.Scheme ||
+        if ((local is not null && (Security.PublicProfile.IsPrivate(context.HttpContext) != user.HasClaim(Security.LocalAccess.PrivateClaim, "true") ||
+                                   user.FindFirstValue(AdminOidc.ProviderClaimType) != Security.LocalAccess.Scheme ||
                                    user.FindFirstValue(ClaimTypes.NameIdentifier) != local.Subject)) ||
             (local is null && user.FindFirstValue(AdminOidc.ProviderClaimType) == Security.LocalAccess.Scheme))
         {

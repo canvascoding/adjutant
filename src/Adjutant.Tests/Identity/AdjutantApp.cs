@@ -138,6 +138,8 @@ internal sealed partial class AdjutantApp : WebApplicationFactory<Adjutant.HttpS
             {
                 if (http.Request.Host.Host == "mail.example.test")
                     http.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.1");
+                if (http.Request.Host.Host == "private.example.ts.net")
+                    http.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.2");
                 await nextHandler(http);
             });
             if (app.ApplicationServices.GetService<PublicProfile>() is not null)

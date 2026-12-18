@@ -12,6 +12,7 @@
 @inject PasswordProtector PasswordProtector
 @inject AuthenticationStateProvider AuthenticationState
 @inject ConsoleAccess Access
+@inject IServiceProvider Services
 
 <h1 class="mb-4">
     <i class="bi bi-plus-circle me-2"></i>Add Account
@@ -119,6 +120,10 @@ else
                 break;
 
             case "imap":
+                @if (PrivateConsole)
+                {
+                    <div class="alert alert-info">ChatGPT hat hier nur Lesezugriff. Zugangsdaten gelten für IMAP und SMTP. Das Passwort wird verschlüsselt gespeichert.</div>
+                }
                 <div class="row">
                     <div class="col-md-6 mb-3">
                         <label class="form-label">Username</label>
@@ -129,7 +134,10 @@ else
                         <label class="form-label">Password</label>
                         <InputText class="form-control" type="password" @bind-Value="_model.Password"
                                    placeholder="App password (encrypted at rest)" />
-                        <div class="form-text">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. Stored encrypted via ASP.NET DataProtection.</div>
+                        @if (!PrivateConsole)
+                        {
+                            <div class="form-text">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. Stored encrypted via ASP.NET DataProtection.</div>
+                        }
                     </div>
                 </div>
                 <div class="mb-3">
@@ -377,7 +385,7 @@ else
                 <div class="col-md-6 mb-3">
                     <label class="form-label">Email Domains (comma-separated)</label>
                     <InputText class="form-control" @bind-Value="_model.Domains"
-                               placeholder="@GetDefaultDomainsPlaceholder(_model.Provider)" />
+                               placeholder="@(PrivateConsole ? "example.org" : GetDefaultDomainsPlaceholder(_model.Provider))" />
                     <div class="form-text">Used for smart email routing</div>
                 </div>
             }
@@ -429,6 +437,7 @@ else
 
     /// <summary>True for a member: provider records only, and no local JSON files.</summary>
     private bool _isMember = true;
+    private bool PrivateConsole => Services.GetService<Adjutant.HttpServer.Security.PublicProfile>()?.AdminOrigin is not null;
 
     protected override async Task OnInitializedAsync()
     {
@@ -439,6 +448,8 @@ else
         _model.Owner = actor is null ? null : ConsoleAccess.OwnerForNewAccount(actor);
         await LoadMicrosoftAccountsAsync();
         await LoadProviderRecordsAsync();
+        if (PrivateConsole && _allRecords.Any(r => r.Enabled && r.Type == "imap"))
+            OnProviderSelected("imap");
     }
 
     private async Task LoadProviderRecordsAsync()
@@ -489,6 +500,7 @@ else
         {
             "outlook.com" => "outlook.com, hotmail.com, live.com",
             "google" => "gmail.com",
+            "imap" when PrivateConsole => "",
             "imap" => "gmail.com",
             "dav" => "icloud.com, me.com, mac.com",
             _ => ""
@@ -502,7 +514,17 @@ else
             ApplyDavPresetDefaults();
 
         if (_isMember)
+        {
             _model.JsonSource = "onedrive";
+            if (PrivateConsole && provider == "imap")
+            {
+                _model.SentFolder = "Sent";
+                _model.TrashFolder = "Trash";
+                _model.JunkFolder = "Junk";
+                _model.EmailDraft = false;
+                _model.EmailSend = false;
+            }
+        }
 
         // With exactly one record for the type, use it: most users then type only their own values.
         if (_records.Count == 1)
@@ -546,6 +568,13 @@ else
                 return;
             }
             _model.Owner = ConsoleAccess.OwnerForNewAccount(actor);
+            if (PrivateConsole && _model.Provider == "imap" &&
+                ((!_model.IsSetByProvider("imapHost") && string.IsNullOrWhiteSpace(_model.ImapHost)) ||
+                 (!_model.IsSetByProvider("smtpHost") && string.IsNullOrWhiteSpace(_model.SmtpHost))))
+            {
+                _error = "Enter both IMAP and SMTP hosts.";
+                return;
+            }
             var accountInfo = _model.ToAccountInfo(PasswordProtector);
 
             // Server-side validation

@@ -24,11 +24,13 @@ public sealed class PublicProfileTests
     private const string Verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     private const string Challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-    private static AdjutantApp Start(bool export = false, string? code = null)
+    private static AdjutantApp Start(bool export = false, string? code = null, bool console = false)
     {
         var app = new AdjutantApp(new
         {
             PublicProfile = new { Enabled = true, Proxy = "192.0.2.1", AllowAttachmentExport = export,
+                AdminProxy = console ? "192.0.2.2" : null,
+                AdminOrigin = console ? "https://private.example.ts.net:8443" : null,
                 LocalCodeSha256 = code is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(code))) },
             Adjutant = new
             {
@@ -76,6 +78,36 @@ public sealed class PublicProfileTests
         req.Content = JsonContent.Create(new { jsonrpc = "2.0", id = 1, method = tool is null ? "tools/list" : "tools/call",
             @params = tool is null ? (object)new { } : new { name = tool, arguments = args ?? new { } } });
         return http.SendAsync(req);
+    }
+
+    [TestMethod]
+    public async Task Tailnet_console_requires_separate_peer_origin_and_login()
+    {
+        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        using var app = Start(code: code, console: true);
+        using var http = Browser(app);
+        const string host = "https://private.example.ts.net:8443";
+        const string login = host + "/admin/ui/login";
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await http.GetAsync(login)).StatusCode);
+        http.DefaultRequestHeaders.Add("X-Forwarded-For", "100.72.33.4");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/admin/ui")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/_blazor")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync(host + "/connect/token")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await http.GetAsync("https://private.example.ts.net/admin/ui")).StatusCode);
+        http.DefaultRequestHeaders.Add("Origin", "https://example.com");
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await http.GetAsync(login)).StatusCode);
+        http.DefaultRequestHeaders.Remove("Origin");
+        var html = await http.GetStringAsync(login);
+        StringAssert.Contains(html, "Kontoverwaltung");
+        Assert.IsFalse(html.Contains("cdn.jsdelivr"));
+        var csrf = Regex.Match(html, """name="__RequestVerificationToken" value="([^"]+)""").Groups[1].Value;
+        var response = await http.PostAsync(login, new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["_handler"] = "local", ["Input.Token"] = code, ["__RequestVerificationToken"] = csrf
+        }));
+        Assert.AreEqual("/admin/ui", AdjutantApp.Browser.RedirectOf(response).AbsolutePath);
+        Assert.AreEqual(HttpStatusCode.OK, (await http.GetAsync(host + "/admin/ui/accounts/add")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/admin/ui/accounts/add")).StatusCode);
     }
 
     [TestMethod]

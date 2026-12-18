@@ -10,6 +10,9 @@ namespace Adjutant.HttpServer.Security;
 /// <summary>Personal, read-only ChatGPT endpoint. Trust socket peers, never an admin header.</summary>
 public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? AdminProxy, bool Export)
 {
+    private static readonly object PrivatePeer = new();
+    internal static bool IsPrivate(HttpContext? context) => context?.Items[PrivatePeer] is true;
+    internal Uri? AdminOrigin { get; init; }
     internal LocalAccess? Local { get; init; }
     internal const string Client = "https://chatgpt.com/oauth/client.json";
     internal const string Redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -21,9 +24,18 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
         var server = config.GetSection("Adjutant").Get<AdjutantConfiguration>() ?? new();
         var autoForward = Environment.GetEnvironmentVariable("ASPNETCORE_FORWARDEDHEADERS_ENABLED");
         var local = config["PublicProfile:LocalCodeSha256"] is { } digest ? new LocalAccess(digest) : null;
+        var privateHost = config["PublicProfile:AdminOrigin"];
+        Uri? adminOrigin = null;
+        if (privateHost is not null &&
+            (!Uri.TryCreate(privateHost, UriKind.Absolute, out adminOrigin) ||
+             !adminOrigin.Host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase) ||
+             adminOrigin.Scheme != "https" || adminOrigin.UserInfo.Length != 0 ||
+             privateHost != adminOrigin.GetLeftPart(UriPartial.Authority) ||
+             config["PublicProfile:AdminProxy"] is null || local is null))
+            throw new InvalidOperationException("Private local login requires a Tailscale HTTPS origin and admin proxy.");
         var validIdentity = local is null
             ? auth.ConfiguredProviderSchemes().ToList() is ["google"] && auth.GetProvider("google")?.Authority == "https://accounts.google.com"
-            : !auth.ConfiguredProviderSchemes().Any() && config["PublicProfile:AdminProxy"] is null;
+            : !auth.ConfiguredProviderSchemes().Any() && (config["PublicProfile:AdminProxy"] is null || adminOrigin is not null);
         if (!production || !server.Mcp.RequireApiKey || !server.Mcp.EnableOAuth ||
             !Uri.TryCreate(server.ExternalBaseUrl, UriKind.Absolute, out var origin) ||
             origin.Scheme != "https" || origin.IsLoopback || origin.UserInfo.Length != 0 ||
@@ -36,9 +48,11 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
             throw new InvalidOperationException("PublicProfile requires Production, HTTPS origin, explicit proxy, OAuth enforcement and one local or Google identity with token login disabled.");
 
         var admin = config["PublicProfile:AdminProxy"] is { } ip ? IPAddress.Parse(ip) : null;
+        if (adminOrigin?.Host == origin.Host)
+            throw new InvalidOperationException("Public and private hosts must be distinct.");
         if (admin?.MapToIPv6().Equals(proxy.MapToIPv6()) == true)
             throw new InvalidOperationException("AdminProxy must be a separate private gateway.");
-        return new(origin, proxy, admin, config.GetValue<bool>("PublicProfile:AllowAttachmentExport")) { Local = local };
+        return new(origin, proxy, admin, config.GetValue<bool>("PublicProfile:AllowAttachmentExport")) { Local = local, AdminOrigin = adminOrigin };
     }
 
     internal static void Configure(WebApplication app, PublicProfile? profile)
@@ -48,7 +62,6 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
             ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
             ForwardLimit = 1
         };
-        var privatePeer = new object();
         if (profile is not null)
         {
             options.KnownIPNetworks.Clear();
@@ -69,7 +82,7 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
                     http.Response.StatusCode = 403;
                     return;
                 }
-                http.Items[privatePeer] = admin;
+                http.Items[PrivatePeer] = admin;
                 await next(http);
             });
         }
@@ -78,18 +91,35 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
         {
             var request = http.Request;
             var path = request.Path.Value ?? "";
-            if (profile is not null && http.Items.TryGetValue(privatePeer, out var admin))
+            if (profile is not null && http.Items.TryGetValue(PrivatePeer, out var admin))
             {
                 http.Response.Headers.XFrameOptions = "DENY";
-                http.Response.Headers["Referrer-Policy"] = "no-referrer";
+                http.Response.Headers["Referrer-Policy"] = admin is true && profile.AdminOrigin is not null ? "same-origin" : "no-referrer";
                 http.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 http.Response.Headers.CacheControl = "no-store";
-                if (!request.IsHttps || !string.Equals(request.Host.Value, profile.Origin.Authority, StringComparison.OrdinalIgnoreCase))
+                var tailnet = admin is true ? profile.AdminOrigin : null;
+                if (!request.IsHttps || !string.Equals(request.Host.Value, (tailnet ?? profile.Origin).Authority, StringComparison.OrdinalIgnoreCase))
                 {
                     http.Response.StatusCode = 403;
                     return;
                 }
-                if (admin is not true && !profile.PublicRoute(path, request.Method))
+                if (tailnet is not null)
+                {
+                    if (FunnelRequest.IsFunnel(http) || !IsTailnetAddress(http.Connection.RemoteIpAddress) ||
+                        (request.Headers.TryGetValue("Origin", out var browserOrigin) &&
+                         !string.Equals(browserOrigin.ToString(), tailnet.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)))
+                    {
+                        http.Response.StatusCode = 403;
+                        return;
+                    }
+                    if (path == "/" && HttpMethods.IsGet(request.Method))
+                    {
+                        http.Response.Redirect("/admin/ui");
+                        return;
+                    }
+                }
+                if ((admin is not true && !profile.PublicRoute(path, request.Method)) ||
+                    (tailnet is not null && !PrivateRoute(request.Path)))
                 {
                     http.Response.StatusCode = 404;
                     return;
@@ -120,6 +150,18 @@ public sealed record PublicProfile(Uri Origin, IPAddress Proxy, IPAddress? Admin
             await next(http);
         });
     }
+
+    private static readonly System.Net.IPNetwork Tail4 = System.Net.IPNetwork.Parse("100.64.0.0/10");
+    private static readonly System.Net.IPNetwork Tail6 = System.Net.IPNetwork.Parse("fd7a:115c:a1e0::/48");
+    private static bool IsTailnetAddress(IPAddress? address) => address is not null &&
+        (Tail4.Contains(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address) || Tail6.Contains(address));
+
+    private static bool PrivateRoute(PathString path) =>
+        path == "/admin/ui" || path == "/admin/ui/" || path == "/admin/ui/login" ||
+        path == "/admin/auth/logout" || path == "/admin/ui/access" ||
+        path.StartsWithSegments("/admin/ui/accounts") || path.StartsWithSegments("/_blazor") ||
+        path.StartsWithSegments("/_framework") || path.StartsWithSegments("/css") ||
+        path.StartsWithSegments("/icons") || path == "/favicon.ico" || path == "/favicon.svg";
 
     private bool PublicRoute(string path, string method) =>
         path is "/" or "/.well-known/oauth-protected-resource" or "/.well-known/oauth-authorization-server"

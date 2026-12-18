@@ -1,4 +1,5 @@
 @inject IServiceProvider Services
+@inject IHttpContextAccessor Http
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,11 +7,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Adjutant Admin</title>
     <base href="/" />
-    <link rel="icon" href="@Assets["favicon.ico"]" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256" />
-    <link rel="icon" href="@Assets["favicon.svg"]" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="@Assets["apple-touch-icon.png"]" />
+    @if (Adjutant.HttpServer.Security.PublicProfile.IsPrivate(Http.HttpContext))
+    {
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    }
+    else
+    {
+        <link rel="icon" href="@Assets["favicon.ico"]" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256" />
+        <link rel="icon" href="@Assets["favicon.svg"]" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="@Assets["apple-touch-icon.png"]" />
+    }
     <ImportMap />
-    @if (Services.GetService<Adjutant.HttpServer.Security.PublicProfile>() is not null)
+    @if (Adjutant.HttpServer.Security.PublicProfile.IsPrivate(Http.HttpContext) &&
+         Services.GetService<Adjutant.HttpServer.Security.PublicProfile>()?.Local is not null)
+    {
+        <link href="/css/console.css" rel="stylesheet" />
+        <link href="/css/admin.css" rel="stylesheet" />
+    }
+    else if (Services.GetService<Adjutant.HttpServer.Security.PublicProfile>() is not null)
     {
         <link href="/css/public.css" rel="stylesheet" />
     }
