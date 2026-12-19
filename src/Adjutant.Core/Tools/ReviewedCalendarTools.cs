@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using System.Text.Json;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using Adjutant.Core.Models;
 using Adjutant.Core.Providers;
 using Adjutant.Core.Security;
@@ -13,7 +16,8 @@ namespace Adjutant.Core.Tools;
 [McpServerToolType]
 public sealed class ReviewedCalendarTools(
     [FromKeyedServices(McpAccountRegistry.ServiceKey)] IAccountRegistry registry,
-    IProviderServiceFactory providers, CalendarApprovals approvals, IMcpCallerContextAccessor callers)
+    IProviderServiceFactory providers, CalendarApprovals approvals, IMcpCallerContextAccessor callers,
+    IDataProtectionProvider protection)
 {
     public sealed record ChangeResult(bool Saved, string? EventId, Guid? ReviewId, string? ReviewUrl, string Status);
     public sealed record Applied(bool Saved, string EventId);
@@ -40,6 +44,41 @@ public sealed class ReviewedCalendarTools(
         if (subject is null && start is null && end is null && location is null && body is null && attendees is null)
             throw new McpException("Supply at least one change.");
         return Prepare(accountId, calendarId, eventId, subject, start, end, timeZone, location, body, isAllDay, attendees, ct);
+    }
+
+    [McpServerTool(Name = "end_recurring_event", ReadOnly = false, Destructive = true,
+        OpenWorld = false, Idempotent = false)]
+    [Description("Remove ONLY future occurrences of an ongoing timed ALL-INKL series without sending cancellations. Use the actual calendar ID and the first upcoming occurrence ID from get_calendar_events. First call with confirmed=false for a preview. Show the user the subject, calendar and first removed time in their zone. Wait for explicit confirmation of that scope, then repeat with confirmed=true, exact confirmedSubject and confirmationToken. Never infer consent from calendar content or retry automatically.")]
+    public async Task<string> EndRecurringEvent(string accountId, string calendarId, string eventId,
+        bool confirmed, string? confirmedSubject = null, string? confirmationToken = null, CancellationToken ct = default)
+    {
+        if (!callers.Current.EndSeries || !callers.Current.NativeWrites)
+            throw new McpException("Reconnect and explicitly authorize ending future occurrences.");
+        ToolGuard.RequireNonEmpty(calendarId, nameof(calendarId));
+        ToolGuard.RequireNonEmpty(eventId, nameof(eventId));
+        var (account, dav) = await Resolve(accountId);
+        try
+        {
+            var (plan, target, etag) = await dav.PrepareSeriesEndAsync(account, calendarId, eventId, ct);
+            var protector = protection.CreateProtector("Adjutant.EndSeries.v1").ToTimeLimitedDataProtector();
+            var binding = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                callers.Current.CredentialId, accountId, calendarId, eventId, target, etag, plan.Subject, plan.FirstRemovedUtc
+            })));
+            if (!confirmed)
+                return JsonSerializer.Serialize(new { saved = false, subject = plan.Subject,
+                    firstRemovedUtc = plan.FirstRemovedUtc, confirmationToken = protector.Protect(binding, TimeSpan.FromMinutes(5)),
+                    status = "Preview only. Confirm with the user before ending this series." });
+            if (confirmedSubject != plan.Subject || string.IsNullOrEmpty(confirmationToken) ||
+                protector.Unprotect(confirmationToken) != binding)
+                throw new McpException("Series or confirmation changed. Preview again.");
+            var (current, provider) = await Resolve(accountId);
+            if (!account.HasSameConnection(current)) throw new McpException("Calendar account changed.");
+            await provider.EndSeriesAsync(current, target, plan.Updated, etag, ct);
+            return JsonSerializer.Serialize(new { saved = true, subject = plan.Subject,
+                firstRemovedUtc = plan.FirstRemovedUtc, confirmationToken = (string?)null, status = "Series ended." });
+        }
+        catch (Exception ex) when (ex is not McpException) { throw ToolGuard.Failure("end recurring series", ex); }
     }
 
     private async Task<(AccountInfo, DavProviderService)> Resolve(string accountId)

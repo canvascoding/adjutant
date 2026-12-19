@@ -72,3 +72,18 @@ After deployment refresh the tools in ChatGPT and check both groups. The app
 description is configured separately in ChatGPT. Suggested German text:
 
 > E-Mails und Anhänge verwalten, Entwürfe erstellen und Nachrichten versenden. Termine und Kontakte suchen, anlegen und bearbeiten. Kontakte mit Bestätigung löschen.
+
+### End a recurring event without cancellations
+
+The direct profile can opt in separately to a 26th tool, `end_recurring_event`.
+Existing grants keep their original capabilities. Select the actual calendar ID
+and the next timed occurrence. Preview with `confirmed=false`, show the subject
+and local cutoff, then after explicit confirmation provide the exact subject and
+five-minute confirmation token. The token binds the caller, resource, version
+and occurrence. The client handles human confirmation.
+
+Only ongoing single-master ALL-INKL series on storage-only collections are
+supported. Mixed resources, detached overrides, floating starts, RDATEs,
+folded recurrence rules and automatic scheduling are refused. The server
+checks historical occurrences before a conditional PUT with Schedule-Reply F.
+It never deletes the resource. Check the calendar before retrying any failed write.

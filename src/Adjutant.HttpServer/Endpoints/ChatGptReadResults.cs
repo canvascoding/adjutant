@@ -181,6 +181,8 @@ internal static class ChatGptReadResults
             ["import_chatgpt_file"] = Result(new { attachmentId = str, name = str, contentType = str,
                 size = new { type = "integer" }, sha256 = str, expiresAt = str }, null, "File imported."),
             ["create_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact created."),
+            ["end_recurring_event"] = Result(new { saved = flag, subject = str, firstRemovedUtc = str,
+                confirmationToken = optional, status = str }, null, "Check saved and status for the series change."),
             ["delete_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact deleted."),
             ["update_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact updated."),
             ["list_address_books"] = Result(new { accountId = str, addressBooks = strings }, "addressBooks", "address books"),

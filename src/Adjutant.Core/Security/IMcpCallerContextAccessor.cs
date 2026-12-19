@@ -24,6 +24,7 @@ public sealed record McpCallerContext(
     string OrganizationId = AccountInfo.DefaultOrganizationId,
     bool IsInstanceAdmin = false)
 {
+    public bool EndSeries { get; init; }
     public bool ContactsDelete { get; init; }
     public bool ContactsWrite { get; init; }
     public bool ContactsRead { get; init; }

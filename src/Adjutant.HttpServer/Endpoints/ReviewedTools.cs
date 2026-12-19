@@ -28,6 +28,7 @@ internal static class ReviewedTools
                 or "import_chatgpt_file" or "create_event" or "update_event"
                 => profile.CanWrite(principal),
             "apply_calendar_change" => profile.IsReviewed(principal),
+            "end_recurring_event" => profile.IsNative(principal) && principal!.HasClaim(Identity.AuthorizationEndpoint.EndSeriesClaim, "yes"),
             "send_email" => profile.IsNative(principal),
             _ => false
         };

@@ -169,6 +169,7 @@ public sealed class PublicProfileTests
     [DataRow(false, true, false, false, false)]
     [DataRow(false, true, true, false, false)]
     [DataRow(false, true, true, true, false)]
+    [DataRow(true, true, true, true, true)]
     [DataRow(false, true, true, true, true)]
     public async Task Consent_tokens_tools_and_revoke(bool export, bool local, bool writes, bool reviewed, bool native)
     {
@@ -205,11 +206,13 @@ public sealed class PublicProfileTests
         Assert.IsFalse(browser.ConsentPage.Contains("including accounts added later"));
         var all = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner);
         StringAssert.Contains(all.Query, "invalid_request");
-        var lab = (export || reviewed) && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
+        // The extra direct + export case exercises a legacy grant without series permission.
+        var endSeries = native && !export;
+        var lab = !(native && export) && (export || reviewed) && Environment.GetEnvironmentVariable("EMAILMCP_GREENMAIL") == "1";
         var editContacts = native || (writes && !reviewed);
         var approved = await browser.AuthorizeAsync(Authorize(), AdjutantApp.Owner,
             allowedAccounts: lab ? ["own", "digest", "book"] : ["own", "book"], reviewed: reviewed, native: native,
-            contacts: export || reviewed || editContacts, editContacts: editContacts, deleteContacts: native);
+            contacts: export || reviewed || editContacts, editContacts: editContacts, deleteContacts: native, endSeries: endSeries);
         StringAssert.Contains(browser.ConsentPage, "contactsRead");
         var query = HttpUtility.ParseQueryString(approved.Query);
         Assert.AreEqual(Origin, query["iss"]);
@@ -235,7 +238,7 @@ public sealed class PublicProfileTests
                 or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details";
             var invitations = native && name is "create_event" or "update_event";
             var external = invitations || name is "send_email" or "send_draft" or "apply_calendar_change" or "export_attachment";
-            var destructive = invitations || name is "send_email" or "send_draft" or "apply_calendar_change"
+            var destructive = invitations || name is "end_recurring_event" or "send_email" or "send_draft" or "apply_calendar_change"
                 or "update_draft" or "update_contact" or "delete_contact";
             Assert.AreEqual(read, hints.GetProperty("readOnlyHint").GetBoolean(), name);
             Assert.AreEqual(read, hints.GetProperty("idempotentHint").GetBoolean(), name);
@@ -250,7 +253,13 @@ public sealed class PublicProfileTests
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
         var contacts = export || reviewed || editContacts;
-        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0) + (native ? 1 : 0), schemas.Count);
+        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0) + (native ? 1 : 0) + (endSeries ? 1 : 0), schemas.Count);
+        Assert.AreEqual(endSeries, schemas.ContainsKey("end_recurring_event"));
+        if (!endSeries)
+        {
+            var deniedSeries = await (await Rpc(http, access, "end_recurring_event")).Content.ReadAsStringAsync();
+            Assert.IsTrue(deniedSeries.Contains("\"isError\":true") || deniedSeries.Contains("\"error\""));
+        }
         Assert.AreEqual(writes, browser.ConsentPage.Contains("delete-v1"));
         Assert.AreEqual(native, schemas.ContainsKey("delete_contact"));
         if (native)
@@ -388,6 +397,27 @@ public sealed class PublicProfileTests
         using var pit = new HttpClient { BaseAddress = new Uri("http://mailpit:8025/api/v1/") };
         async Task<int> Count() => (await pit.GetFromJsonAsync<JsonElement>("messages")).GetProperty("messages").GetArrayLength();
         var before = await Count();
+        var tomorrow = DateTime.UtcNow.Date.AddDays(1).AddHours(12);
+        var key = tomorrow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var collection = "https://webmail.all-inkl.com/calendars/fixture/1/";
+        var calId = Adjutant.Core.Providers.Dav.DavResourceId.Encode(collection);
+        var seriesId = Adjutant.Core.Providers.Dav.DavResourceId.Encode(collection + "series.ics") + "." + key;
+        object End(bool confirmed, string? confirmationToken = null, string confirmedSubject = "Weekly lab") =>
+            new { accountId = "digest", calendarId = calId, eventId = seriesId, confirmed, confirmationToken, confirmedSubject };
+        var plan = await Call("end_recurring_event", End(false));
+        Assert.IsFalse(plan.GetProperty("saved").GetBoolean());
+        Assert.AreEqual(key, plan.GetProperty("firstRemovedUtc").GetString());
+        var ticket = plan.GetProperty("confirmationToken").GetString();
+        await Call("end_recurring_event", End(true), true);
+        await Call("end_recurring_event", End(true, ticket, "Wrong"), true);
+        await Call("end_recurring_event", End(true, "invalid"), true);
+        Assert.IsTrue((await Call("end_recurring_event", End(true, ticket))).GetProperty("saved").GetBoolean());
+        await Call("end_recurring_event", End(true, ticket), true);
+        var priorId = seriesId.Split('.')[0] + "." + tomorrow.AddDays(-7).ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        object Details(string id) => new { accountId = "digest", calendarId = calId, eventId = id, timeZone = "UTC" };
+        Assert.AreEqual("Weekly lab", (await Call("get_calendar_event_details", Details(priorId))).GetProperty("subject").GetString());
+        await Call("get_calendar_event_details", Details(seriesId), true);
+        Assert.AreEqual(before, await Count());
         var to = new[] { "sink@local.test" };
         await Call("send_email", new { accountId = "", to, subject = "Blocked" }, true);
         await Call("send_email", new { accountId = "shared", to, subject = "Blocked" }, true);

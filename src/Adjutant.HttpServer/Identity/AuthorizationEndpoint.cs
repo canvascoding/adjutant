@@ -27,6 +27,7 @@ namespace Adjutant.HttpServer.Identity;
 internal static class AuthorizationEndpoint
 {
     public const string Path = "/connect/authorize";
+    internal const string EndSeriesClaim = "adjutant_end_series";
     internal const string ContactDeleteClaim = "adjutant_contacts_delete";
     internal const string ContactWriteClaim = "adjutant_contacts_write";
     internal const string ContactsClaim = "adjutant_contacts_read";
@@ -144,6 +145,9 @@ internal static class AuthorizationEndpoint
                 "yes" when profile.ReviewedWrites => PublicProfile.ReviewedGrant,
                 _ => profile.ReadGrant
             });
+        if (profile?.NativeWrites == true && identity.HasClaim(ProfileClaim, PublicProfile.NativeGrant) &&
+            http.Request.Form["endSeries"] == "future-v1")
+            identity.SetClaim(EndSeriesClaim, "yes");
         var contactMode = http.Request.Form["contactsRead"].ToString();
         if (profile?.NativeWrites == true && contactMode == "delete-v1")
             identity.SetClaim(ContactDeleteClaim, "yes");

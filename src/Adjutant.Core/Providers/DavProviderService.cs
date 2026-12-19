@@ -287,6 +287,39 @@ public sealed class DavProviderService : IDavProviderService
         return new(target.Href, calendar.Name, get.Body, updated, get.StrongEtag);
     }
 
+    internal async Task<(SeriesEnd Plan, Uri Target, string Etag)> PrepareSeriesEndAsync(
+        AccountInfo account, string calendarId, string eventId, CancellationToken ct)
+    {
+        var cfg = ConfigFor(account, _passwordProtector);
+        EnsureCalendar(cfg);
+        var entry = EntryUri(cfg, DavServiceKind.CalDav);
+        var target = await ResolveEventAsync(account.Id, calendarId, eventId, ct);
+        if (!DavHostPolicy.IsAllInklCalendar(entry) || !IsCollectionChild(entry, target.Href) ||
+            target.RecurrenceKey == null || calendarId != target.CalendarId)
+            throw new ProviderOperationException("Select an occurrence in the configured ALL-INKL calendar.");
+
+        var get = await _http.GetAsync(target.Href, cfg.Username, cfg.Password, cfg.Preset,
+            DavServiceKind.CalDav, entry, ct);
+        EnsureHttpSuccess(get, "read recurring event");
+        var options = await _http.CalendarOptionsAsync(entry, cfg.Username, cfg.Password, cfg.Preset, ct);
+        if (get.FinalUri != target.Href || get.StrongEtag == null || get.HasScheduleTag ||
+            options.FinalUri != entry || options.StatusCode != HttpStatusCode.OK ||
+            !options.DavCapabilities.Contains("calendar-access", StringComparer.OrdinalIgnoreCase) ||
+            options.DavCapabilities.Any(c => c.Contains("schedul", StringComparison.OrdinalIgnoreCase)))
+            throw new ProviderOperationException("Cannot verify a storage-only calendar with strong versioning.");
+        return (SeriesEnd.Prepare(get.Body, target.RecurrenceKey, DateTime.UtcNow), target.Href, get.StrongEtag);
+    }
+
+    internal async Task EndSeriesAsync(AccountInfo account, Uri target, string updated, string etag, CancellationToken ct)
+    {
+        var cfg = ConfigFor(account, _passwordProtector);
+        var result = await _http.PutAsync(target, cfg.Username, cfg.Password, updated,
+            "text/calendar; charset=utf-8", cfg.Preset, DavServiceKind.CalDav, EntryUri(cfg, DavServiceKind.CalDav),
+            etag, ct, suppressReply: true);
+        if (result.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.NoContent))
+            throw new ProviderOperationException("Series change unconfirmed. Read the calendar before retrying.");
+    }
+
     internal async Task<string> ApplyChangeAsync(AccountInfo account, CalendarApprovals.Change change, CancellationToken ct)
     {
         var cfg = ConfigFor(account, _passwordProtector);

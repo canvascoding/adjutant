@@ -1,5 +1,6 @@
 """ALL-INKL-style DAV fixture. Docker-internal, synthetic credentials only."""
 import hashlib
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ssl
 from urllib.request import parse_http_list, parse_keqv_list
@@ -25,6 +26,12 @@ def md5(text):
 
 resources = {ROOT + "event.ics": EVENT.encode()}
 
+
+first = datetime.now(timezone.utc).date() - timedelta(days=6)
+resources[ROOT + "series.ics"] = (EVENT.replace("digest@local.test", "series@local.test")
+    .replace("20261220T100000Z", first.strftime("%Y%m%dT120000Z"))
+    .replace("20261220T110000Z", first.strftime("%Y%m%dT130000Z"))
+    .replace("SUMMARY:Digest fixture", "SUMMARY:Weekly lab\r\nRRULE:FREQ=WEEKLY\r\nATTENDEE:mailto:fixture@local.test")).encode()
 
 BOOK = "/addressbooks/cardfixture/1/"
 CARDS = {
@@ -100,6 +107,12 @@ class Dav(BaseHTTPRequestHandler):
         assert props["response"] == md5(f"{ha1}:lab-nonce:{props['nc']}:{props['cnonce']}:auth:{ha2}")
         if self.path.startswith(BOOK):
             return self.contacts(body)
+        if self.command == "OPTIONS":
+            assert self.path == ROOT
+            self.send_response(200)
+            self.send_header("DAV", "1, 3, calendar-access")
+            self.end_headers()
+            return
         href = ROOT
         if self.command == "PROPFIND":
             assert self.path == ROOT and self.headers["Depth"] == "0" and b"resourcetype" in body
@@ -114,6 +127,9 @@ class Dav(BaseHTTPRequestHandler):
             etag = '"' + md5(data.decode()) + '"' if data else None
             if self.command == "PUT":
                 assert self.path != ROOT + "event.ics"
+                if self.path == ROOT + "series.ics":
+                    assert self.headers.get("Schedule-Reply") == "F"
+                    assert body.replace(b";UNTIL=" + (first + timedelta(days=7)).strftime("%Y%m%dT115959Z").encode(), b"") == data
                 valid = self.headers.get("If-Match") == etag if data else self.headers.get("If-None-Match") == "*"
                 if valid:
                     resources[self.path] = body
@@ -136,7 +152,7 @@ class Dav(BaseHTTPRequestHandler):
           <d:response><d:href>{href}</d:href><d:propstat><d:prop>{prop}</d:prop>
           <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>""".encode())
 
-    do_PROPFIND = do_REPORT = do_GET = do_DELETE = do_PUT = read_calendar
+    do_PROPFIND = do_REPORT = do_GET = do_DELETE = do_PUT = do_OPTIONS = read_calendar
 
 
 server = ThreadingHTTPServer(("0.0.0.0", 443), Dav)

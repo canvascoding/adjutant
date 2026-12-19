@@ -67,6 +67,11 @@ public sealed class DavHttpClient
         SendAsync(HttpMethod.Get, uri, username, password, body: null, contentType: null,
             preset, kind, entryUri, depth: null, ifMatch: null, cancellationToken);
 
+    internal Task<DavHttpResult> CalendarOptionsAsync(Uri collection, string username, string password,
+        string? preset, CancellationToken ct) =>
+        SendAsync(HttpMethod.Options, collection, username, password, null, null,
+            preset, DavServiceKind.CalDav, collection, null, null, ct);
+
     public Task<DavHttpResult> PutAsync(
         Uri uri,
         string username,
@@ -77,9 +82,9 @@ public sealed class DavHttpClient
         DavServiceKind kind,
         Uri entryUri,
         string? ifMatch,
-        CancellationToken cancellationToken, bool createOnly = false) =>
+        CancellationToken cancellationToken, bool createOnly = false, bool suppressReply = false) =>
         SendAsync(HttpMethod.Put, uri, username, password, body, contentType,
-            preset, kind, entryUri, depth: null, ifMatch, cancellationToken, createOnly);
+            preset, kind, entryUri, depth: null, ifMatch, cancellationToken, createOnly, suppressReply);
 
     public Task<DavHttpResult> DeleteAsync(
         Uri uri,
@@ -105,7 +110,7 @@ public sealed class DavHttpClient
         Uri entryUri,
         int? depth,
         string? ifMatch,
-        CancellationToken cancellationToken, bool createOnly = false)
+        CancellationToken cancellationToken, bool createOnly = false, bool suppressReply = false)
     {
         bool card = kind == DavServiceKind.CardDav && entryUri.IdnHost == "carddav.all-inkl.com";
         if (card && !DavHostPolicy.IsAllInklAddressBook(entryUri))
@@ -136,6 +141,8 @@ public sealed class DavHttpClient
             if (depth is not null)
                 request.Headers.TryAddWithoutValidation("Depth", depth.Value.ToString());
 
+            if (suppressReply)
+                request.Headers.Add("Schedule-Reply", "F");
             if (createOnly)
                 request.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Any);
             if (!string.IsNullOrWhiteSpace(ifMatch))
@@ -182,6 +189,9 @@ public sealed class DavHttpClient
 
             return new DavHttpResult(response.StatusCode, responseBody, etag, current)
             {
+                HasScheduleTag = response.Headers.Contains("Schedule-Tag"),
+                DavCapabilities = response.Headers.TryGetValues("DAV", out var dav)
+                    ? dav.SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries)).ToArray() : [],
                 StrongEtag = response.Headers.ETag is { IsWeak: false } tag && tag.Tag != "*" ? tag.Tag : null
             };
         }
@@ -223,6 +233,8 @@ public sealed record DavHttpResult(
     string? Etag,
     Uri FinalUri)
 {
+    public bool HasScheduleTag { get; init; }
+    public string[] DavCapabilities { get; init; } = [];
     public string? StrongEtag { get; init; }
     public bool IsSuccess =>
         ((int)StatusCode >= 200 && (int)StatusCode < 300) || StatusCode == HttpStatusCode.MultiStatus;
