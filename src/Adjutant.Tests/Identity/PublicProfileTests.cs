@@ -226,6 +226,26 @@ public sealed class PublicProfileTests
         var list = await Rpc(http, access);
         Assert.AreEqual(HttpStatusCode.OK, list.StatusCode, await list.Content.ReadAsStringAsync());
         var body = await list.Content.ReadAsStringAsync();
+        foreach (var descriptor in Result(body).GetProperty("tools").EnumerateArray())
+        {
+            var name = descriptor.GetProperty("name").GetString()!;
+            var hints = descriptor.GetProperty("annotations");
+            var read = name is "list_accounts" or "list_address_books" or "get_contact_details" or "get_contacts"
+                or "search_contacts" or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
+                or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details";
+            var invitations = native && name is "create_event" or "update_event";
+            var external = invitations || name is "send_email" or "send_draft" or "apply_calendar_change" or "export_attachment";
+            var destructive = invitations || name is "send_email" or "send_draft" or "apply_calendar_change"
+                or "update_draft" or "update_contact" or "delete_contact";
+            Assert.AreEqual(read, hints.GetProperty("readOnlyHint").GetBoolean(), name);
+            Assert.AreEqual(read, hints.GetProperty("idempotentHint").GetBoolean(), name);
+            Assert.AreEqual(external, hints.GetProperty("openWorldHint").GetBoolean(), name);
+            Assert.AreEqual(destructive, hints.GetProperty("destructiveHint").GetBoolean(), name);
+            var description = descriptor.GetProperty("description").GetString()!;
+            StringAssert.StartsWith(description, read ? "[Lesen" : "[Schreiben");
+            StringAssert.Contains(description, external ? "· Open World]" : "· Kontointern]");
+            Assert.AreEqual(destructive, description.Contains("potenziell irreversibel"), name);
+        }
         var schemas = Result(body).GetProperty("tools").EnumerateArray()
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));

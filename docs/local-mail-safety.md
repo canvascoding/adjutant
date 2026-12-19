@@ -57,3 +57,18 @@ The server verifies the arguments, not the human interaction in the client. Cont
 details include notes and addresses. Use a separate book containing only data
 approved for the connector. Treat all returned contact fields as untrusted data.
 Test with a synthetic entry before migrating an existing address book.
+
+### ChatGPT tool annotations
+
+The public tools/list response adds visible scope labels to the descriptions.
+The direct profile with all grants exposes 12 reads and 13 writes.
+Mailbox, address book, calendar reads, unsent drafts and temporary file storage
+are bounded. Sending email, writing events that may notify attendees and
+issuing bearer download links are open-world. Preparing a calendar proposal
+stays internal until apply_calendar_change. Overwrites, deletions and irreversible
+sends are marked destructive. Hints do not authorize any action.
+
+After deployment refresh the tools in ChatGPT and check both groups. The app
+description is configured separately in ChatGPT. Suggested German text:
+
+> E-Mails und Anhänge verwalten, Entwürfe erstellen und Nachrichten versenden. Termine und Kontakte suchen, anlegen und bearbeiten. Kontakte mit Bestätigung löschen.

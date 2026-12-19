@@ -329,7 +329,7 @@ public class Program
         }
         if (profile?.ReviewedWrites == true)
             mcp.WithReviewedTools(profile);
-        if (profile is not null) mcp.WithChatGptReadResults();
+        if (profile is not null) mcp.WithChatGptReadResults(profile);
         mcp
             .WithStringScalarArguments()
             .WithRequestFilters(filters => filters.AddCallToolFilter(

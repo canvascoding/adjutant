@@ -2,7 +2,6 @@ using Adjutant.Core.Tools;
 using Adjutant.HttpServer.Security;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
-using ModelContextProtocol.Protocol;
 
 namespace Adjutant.HttpServer.Endpoints;
 
@@ -42,8 +41,7 @@ internal static class ReviewedTools
                 filters.AddListToolsFilter(next => async (request, ct) =>
                 {
                     var list = await next(request, ct);
-                    list.Tools = list.Tools.Where(t => Allowed(t.Name, request.User))
-                        .Select(t => profile.IsNative(request.User) ? DirectDescription(t) : t).ToList();
+                    list.Tools = list.Tools.Where(t => Allowed(t.Name, request.User)).ToList();
                     return list;
                 });
                 filters.AddCallToolFilter(next => (request, ct) =>
@@ -53,23 +51,5 @@ internal static class ReviewedTools
                     return next(request, ct);
                 });
             });
-    }
-
-    private static Tool DirectDescription(Tool tool)
-    {
-        var description = tool.Name switch
-        {
-            "send_draft" => "Immediately send the stored draft from its account. Only after explicit user instruction. Never retry on uncertain delivery.",
-            "create_event" => "Immediately create a CalDAV event. Use local ISO times and an IANA time zone. All-day end is exclusive. May send invitations. Require explicit user intent.",
-            "update_event" => "Immediately modify a CalDAV event. Omit unchanged fields. Supply both local ISO times and IANA time zone when rescheduling. Attendees replace the full list and may be notified. Require explicit user intent.",
-            _ => null
-        };
-        // Tool metadata can be shared across connections with different grants.
-        return description is null ? tool : new Tool
-        {
-            Name = tool.Name, Title = tool.Title, Description = description,
-            Annotations = tool.Annotations, InputSchema = tool.InputSchema,
-            Icons = tool.Icons, Meta = tool.Meta, OutputSchema = tool.OutputSchema
-        };
     }
 }

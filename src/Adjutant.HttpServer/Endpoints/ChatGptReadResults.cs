@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Adjutant.HttpServer.Security;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
@@ -13,7 +14,7 @@ internal static class ChatGptReadResults
     private static bool ContactTool(string? name) =>
         name is "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details";
 
-    public static IMcpServerBuilder WithChatGptReadResults(this IMcpServerBuilder builder) =>
+    public static IMcpServerBuilder WithChatGptReadResults(this IMcpServerBuilder builder, PublicProfile profile) =>
         builder.WithRequestFilters(filters =>
         {
             filters.AddListToolsFilter(next => async (request, ct) =>
@@ -21,16 +22,9 @@ internal static class ChatGptReadResults
                 var result = await next(request, ct);
                 // SDK tools can be shared across requests. Only modify response copies.
                 var contacts = request.User?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") == true;
-                result.Tools = result.Tools.Where(t => contacts || !ContactTool(t.Name)).Select(tool =>
-                {
-                    if (!Contracts.TryGetValue(tool.Name, out var contract)) return tool;
-                    return new Tool
-                    {
-                        Name = tool.Name, Title = tool.Title, Description = tool.Description,
-                        Annotations = tool.Annotations, InputSchema = tool.InputSchema,
-                        Icons = tool.Icons, Meta = tool.Meta, OutputSchema = contract.Schema
-                    };
-                }).ToList();
+                var direct = profile.IsNative(request.User);
+                result.Tools = result.Tools.Where(t => contacts || !ContactTool(t.Name))
+                    .Select(tool => Describe(tool, direct)).ToList();
                 return result;
             });
             filters.AddCallToolFilter(next => async (request, ct) =>
@@ -41,6 +35,50 @@ internal static class ChatGptReadResults
                 return Format(request.Params?.Name, await next(request, ct));
             });
         });
+
+    private static Tool Describe(Tool tool, bool direct)
+    {
+        // Only narrow the scope for known, bounded operations. Unknown tools retain
+        // their original hints. A review proposal cannot itself notify attendees.
+        var source = tool.Annotations ?? throw new InvalidOperationException("Missing MCP annotations.");
+        var preview = !direct && tool.Name is "create_event" or "update_event";
+        var external = tool.Name switch
+        {
+            "list_accounts" or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details"
+                or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
+                or "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details"
+                or "create_contact" or "update_contact" or "delete_contact"
+                or "create_draft" or "create_response_draft" or "update_draft"
+                or "get_email_attachment" or "import_chatgpt_file" => false,
+            "create_event" or "update_event" => direct,
+            _ => source.OpenWorldHint ?? true
+        };
+        var destructive = !preview && (tool.Name == "create_event" || (source.DestructiveHint ?? true));
+        var action = source.ReadOnlyHint == true ? "Lesen" : destructive ? "Schreiben, potenziell irreversibel" : "Schreiben";
+        var scope = external ? "Open World" : "Kontointern";
+        var description = tool.Name switch
+        {
+            "send_draft" when direct => "Immediately send the stored draft from its account. Only after explicit user instruction. Never retry on uncertain delivery.",
+            "create_event" when direct => "Immediately create a CalDAV event. Use local ISO times and an IANA time zone. All-day end is exclusive. May send invitations. Require explicit user intent.",
+            "update_event" when direct => "Immediately modify a CalDAV event. Omit unchanged fields. Supply both local ISO times and IANA time zone when rescheduling. Attendees replace the full list and may be notified. Require explicit user intent.",
+            "get_email_attachment" => "Fetch one original attachment using the IDs from get_email_details. Default stash mode stores it temporarily and returns an attachmentId for export_attachment or an authorized draft. Inline mode returns base64 up to 1 MB. Does not send or share a link.",
+            "export_attachment" => "Only on explicit request, return a single-use HTTPS link to the original stashed attachment. Anyone with the link can download it once within five minutes. Do not send the link to third parties.",
+            "create_draft" => "Save a new unsent draft in the explicitly selected mailbox. Use attachment IDs from import_chatgpt_file or get_email_attachment. Returns draftId for subsequent edits or authorized sending. Does not send mail.",
+            _ => tool.Description
+        };
+        return new Tool
+        {
+            Name = tool.Name, Title = tool.Title,
+            Description = $"[{action} · {scope}] {description}",
+            Annotations = new ToolAnnotations
+            {
+                Title = source.Title, ReadOnlyHint = source.ReadOnlyHint, IdempotentHint = source.IdempotentHint,
+                OpenWorldHint = external, DestructiveHint = destructive
+            },
+            InputSchema = tool.InputSchema, Icons = tool.Icons, Meta = tool.Meta,
+            OutputSchema = Contracts.TryGetValue(tool.Name, out var contract) ? contract.Schema : tool.OutputSchema
+        };
+    }
 
     internal static CallToolResult Format(string? name, CallToolResult result)
     {
