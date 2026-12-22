@@ -18,13 +18,13 @@ public sealed class GetEmailDetailsTool(
     IProviderServiceFactory providerFactory,
     ILogger<GetEmailDetailsTool> logger)
 {
-    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Open only relevant hits. metadata omits body, preview returns 1000 characters, full returns body chunks. Follow nextOffset in full mode only when needed. Attachment metadata only. Both accountId and emailId are required — obtain them from the accountId and id fields returned by get_emails or search_emails.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Open only relevant hits. metadata omits body, preview returns 1000 characters, full returns body chunks. Follow nextOffset in full mode only when needed. Attachment metadata only. Pass nextAttachmentCursor as attachmentCursor separately from body offsets. Both accountId and emailId are required — obtain them from the accountId and id fields returned by get_emails or search_emails.")]
     public async Task<string> GetEmailDetails(
         [Description("Required. Account ID that owns the email. Obtain from the accountId field returned by get_emails or search_emails.")] string accountId,
         [Description("Required. Email ID — pass as parameter name 'emailId' (NOT 'messageId'). Use the value from the 'id' field returned by get_emails or search_emails.")] string emailId,
         [Description("metadata, preview or full (default).")] string mode = "full",
         [Description("Use nextOffset from the preceding response for the same email.")] int offset = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int attachmentCount = 20, string? attachmentCursor = null)
     {
         logger.LogInformation("Getting email details: accountId={AccountId}, emailId={EmailId}",
             accountId, emailId);
@@ -48,6 +48,14 @@ public sealed class GetEmailDetailsTool(
                 throw new McpException("Choose metadata, preview or full. Use nextOffset with full only.");
             var end = offset + Math.Min(text.Length - offset, mode switch { "metadata" => 0, "preview" => 1000, _ => 8000 });
             if (end > offset && char.IsHighSurrogate(text[end-1])) end--;
+            if (attachmentCount is < 1 or > 50) throw new McpException("Choose 1–50 attachments per page.");
+            var scope = ListPages.Scope([account], new { tool = "attachments", accountId, emailId }, attachmentCount);
+            var part = JsonSerializer.Deserialize<JsonElement>(attachmentCursor != null
+                ? ListPages.Continue(scope, attachmentCursor, attachmentCount)
+                : ListPages.Start(scope, "attachments", email.Attachments.Select(a => new
+                {
+                    name = a.Name, size = a.Size, contentType = a.ContentType, attachmentId = a.AttachmentId
+                }), attachmentCount, []));
             object Response() => new
             {
                 id = email.Id,
@@ -66,13 +74,9 @@ public sealed class GetEmailDetailsTool(
                 hasAttachments = email.HasAttachments,
                 isDraft = email.IsDraft,
                 draftId = email.DraftId,
-                attachments = email.Attachments.Select(a => new
-                {
-                    name = a.Name,
-                    size = a.Size,
-                    contentType = a.ContentType,
-                    attachmentId = a.AttachmentId,
-                })
+                attachments = part.GetProperty("attachments"),
+                totalAttachments = part.GetProperty("totalMatches"),
+                nextAttachmentCursor = part.GetProperty("nextCursor")
             };
 
             logger.LogInformation("Retrieved email details for {EmailId} from account {AccountId}",

@@ -11,10 +11,11 @@ namespace Adjutant.Core.Tools;
 // mailbox configuration on every request, including requests with a cursor.
 internal static class MailPages
 {
+    internal sealed record Progress(string accountId, string warning);
     internal const int Budget = 16 * 1024;
     internal sealed record Row(string AccountId, string Id, JsonElement? Data);
     internal sealed record Snapshot(string Scope, Row[] Rows, List<object> Warnings,
-        DateTime Expires, int Bytes);
+        DateTime Expires, int Bytes, Dictionary<string, ImapProviderService.Scan> Pending, int Prior);
     private static readonly Dictionary<string, Snapshot> Pages = new();
     private static readonly Lock Gate = new();
     private static readonly Timer Cleanup = new(_ =>
@@ -27,7 +28,7 @@ internal static class MailPages
     internal static string Scope(IEnumerable<AccountInfo> accounts, object filters) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            filters, accounts = accounts.OrderBy(a => a.Id).Select(a => new
+            caller = PageCaller.Id, filters, accounts = accounts.OrderBy(a => a.Id).Select(a => new
             {
                 a.Id, a.Owner, a.OrganizationId, a.Provider, a.ProviderId, a.ProviderConfig
             })
@@ -41,9 +42,12 @@ internal static class MailPages
     }
 
     internal static async Task<string> Start(string scope, IEnumerable<EmailMessage> messages, List<object> warnings,
-        int count, Dictionary<string, ImapProviderService> providers, CancellationToken ct)
+        int count, Dictionary<string, ImapProviderService> providers, CancellationToken ct,
+        Dictionary<string, ImapProviderService.Scan>? pending = null, int prior = 0)
     {
-        var bytes = 0;
+        pending ??= [];
+        var bytes = pending.Values.Sum(scan => scan.Paths.Sum(p => 32 + 2 * p.Length));
+        if (bytes > CacheBytes / 2) throw new McpException("Too many folders. Select a folder.");
         var rows = new List<Row>();
         foreach (var e in messages.OrderByDescending(e => e.ReceivedDateTime)
                      .ThenBy(e => e.AccountId, StringComparer.Ordinal).ThenByDescending(e => e.Id, StringComparer.Ordinal))
@@ -54,7 +58,7 @@ internal static class MailPages
                 throw new McpException("Too many results. Narrow by date or folder.");
             rows.Add(new(e.AccountId, e.Id, row));
         }
-        var snapshot = new Snapshot(scope, rows.ToArray(), warnings, DateTime.UtcNow.AddMinutes(10), bytes);
+        var snapshot = new Snapshot(scope, rows.ToArray(), warnings, DateTime.UtcNow.AddMinutes(10), bytes, pending, prior);
         var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         var result = await Render(snapshot, key, 0, count, providers, ct);
         if (result.More)
@@ -80,20 +84,31 @@ internal static class MailPages
                 isRead = e.IsRead, hasAttachments = e.HasAttachments, isDraft = e.IsDraft, draftId = e.DraftId
             });
 
+    internal static Snapshot? Resume(string scope, string cursor)
+    {
+        var (key, offset) = ListPages.Parse(cursor);
+        if (offset != int.MaxValue) return null;
+        lock (Gate)
+        {
+            if (!Pages.TryGetValue(key, out var saved) || saved.Scope != scope ||
+                saved.Expires <= DateTime.UtcNow || saved.Pending.Count == 0) throw ListPages.Invalid();
+            return saved;
+        }
+    }
+
     internal static async Task<string> Continue(string scope, string cursor, int count,
         Dictionary<string, ImapProviderService> providers, CancellationToken ct)
     {
-        var fields = cursor.Split('.', 2);
+        var (id, index) = ListPages.Parse(cursor);
         Snapshot? page;
-        int index;
         lock (Gate)
         {
-            if (fields.Length != 2 || !Pages.TryGetValue(fields[0], out page) ||
+            if (!Pages.TryGetValue(id, out page) ||
                 page.Scope != scope || page.Expires <= DateTime.UtcNow ||
-                !int.TryParse(fields[1], out index) || index < 1 || index >= page.Rows.Length)
+                index < 1 || index >= page.Rows.Length)
                 throw new McpException("Invalid or expired cursor. Restart the search with the original filters.");
         }
-        return (await Render(page, fields[0], index, count, providers, ct)).Text;
+        return (await Render(page, id, index, count, providers, ct)).Text;
     }
 
     private static async Task<(string Text, bool More)> Render(Snapshot page, string key, int index, int count,
@@ -124,12 +139,14 @@ internal static class MailPages
             warnings = [new { warning = "Multiple failures. Search a specific account and folder." }];
         do
         {
-            var more = index + size < page.Rows.Length;
+            var local = index + size < page.Rows.Length;
+            var more = local || page.Pending.Count > 0;
+            var complete = warnings.Count == 0 && page.Pending.Count == 0;
             var emails = rows.Take(size).Where(r => r.ValueKind == JsonValueKind.Object).ToArray();
             var text = JsonSerializer.Serialize(new
             {
-                returned = emails.Length, hasMore = more, nextCursor = more ? $"{key}.{index+size}" : null,
-                searchComplete = warnings.Count == 0, emails,
+                totalMatches = complete ? (int?)(page.Prior + page.Rows.Length) : null, returned = emails.Length, hasMore = more, nextCursor = more ? ListPages.Token(key, local ? index + size : int.MaxValue) : null,
+                searchComplete = complete, emails,
                 warnings = warnings.Count == 0 ? null : warnings
             });
             if (Encoding.UTF8.GetByteCount(text) <= Budget) return (text, more);

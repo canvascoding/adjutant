@@ -6,6 +6,7 @@
 
 @{
     var status = Index.GetStatus(Account) ?? new MailContactIndex.Status("Waiting");
+    var details = Index.Metrics(Account);
     var busy = status.State is "Updating" or "Waiting";
 }
 <section class="border-top mt-3 pt-3 small" aria-label="Contact index">
@@ -22,6 +23,8 @@
     <dl class="row mb-2 mt-2">
         <dt class="col-7 fw-normal text-muted">Folders checked</dt>
         <dd class="col-5 mb-1 text-end">@status.Completed / @status.Total</dd>
+        <dt class="col-7 fw-normal text-muted">Indexed messages</dt>
+        <dd class="col-5 mb-1 text-end">@status.Messages.ToString("N0")</dd>
         <dt class="col-7 fw-normal text-muted">Unique addresses</dt>
         <dd class="col-5 mb-1 text-end">@status.Addresses.ToString("N0")</dd>
         <dt class="col-7 fw-normal text-muted">Encrypted snapshot</dt>
@@ -35,10 +38,47 @@
     {
         <p class="mb-2" role="alert">@(status.LastFull.HasValue ? "Using the last complete index." : "No complete index yet.")</p>
     }
-    <p class="text-muted mb-2">Inbox and sent mail every 5 minutes. All folders every 30 minutes.</p>
-    <button type="button" class="btn btn-sm btn-outline-primary" disabled="@(!RendererInfo.IsInteractive || busy || _pending)" @onclick="Refresh">
+    @if (details != null)
+    {
+        <p class="text-muted mb-2">Next check (UTC) · @Stamp(details.Next)</p>
+        @if (details.Runs.FirstOrDefault() is { } last)
+        {
+            <details class="mb-2">
+                <summary>Last run · @last.Seconds.ToString("N2") s · @Size(last.Written) written</summary>
+                <p class="my-1">@last.Commands IMAP commands · @Size(last.Traffic) transferred<br />
+                    @last.Headers headers fetched · @last.Removed removed · @last.Skipped unchanged folders</p>
+                <p class="mb-1">Server extensions · @(last.Extensions ?? "—")</p>
+                <strong>Last 24 hours since startup</strong>
+                <p class="mb-1">@details.Runs.Length runs · @details.Runs.Count(r => r.Failed) failed<br />
+                    @details.Runs.Average(r => r.Seconds).ToString("N2") s average · @details.Runs.Max(r => r.Seconds).ToString("N2") s maximum<br />
+                    @details.Runs.Sum(r => r.Commands) commands · @Size(details.Runs.Sum(r => r.Traffic)) transferred · @Size(details.Runs.Sum(r => r.Written)) written</p>
+            </details>
+        }
+        <details class="mb-2">
+            <summary>Schedule · @details.Settings.Priority / @details.Settings.Full min</summary>
+            <label class="mt-1">Inbox and sent (minutes)
+                <input type="number" class="form-control form-control-sm" min="1" max="60" @bind="_priority" />
+            </label>
+            <label class="mt-1">All folders (minutes)
+                <input type="number" class="form-control form-control-sm" min="@_priority" max="720" @bind="_full" />
+            </label>
+            <label class="d-block my-2"><input type="checkbox" @bind="_paused" /> Pause after current run</label>
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Apply" disabled="@(!RendererInfo.IsInteractive)">Save schedule</button>
+        </details>
+    }
+    <button type="button" class="btn btn-sm btn-outline-primary" disabled="@(!RendererInfo.IsInteractive || busy || _pending)" @onclick="() => Refresh(false)">
         @(_pending ? "Refresh queued" : "Refresh now")
     </button>
+    @if (!_confirm)
+    {
+        <button type="button" class="btn btn-sm btn-link" disabled="@(!RendererInfo.IsInteractive || busy || _pending)" @onclick="() => _confirm = true">Rebuild index</button>
+    }
+    else
+    {
+        <p class="my-2">Download all eligible headers again? The last complete index stays available during the rebuild.</p>
+        <button class="btn btn-sm btn-warning" type="button" @onclick="() => Refresh(true)">Confirm rebuild</button>
+        <button class="btn btn-sm btn-link" type="button" @onclick="() => _confirm = false">Cancel</button>
+    }
     @if (_notice != null) { <span role="status" class="ms-2">@_notice</span> }
 </section>
 
@@ -47,17 +87,34 @@
     private bool _pending;
     private string? _notice;
 
-    protected override void OnParametersSet() => _pending = false;
+    private bool _confirm, _paused;
+    private int _priority, _full;
 
-    private async Task Refresh()
+    protected override void OnParametersSet()
     {
+        _pending = false;
+        if (_priority == 0 && Index.Metrics(Account) is { } details)
+            (_priority, _full, _paused) = details.Settings;
+    }
+
+    private async Task Apply()
+    {
+        var target = Account;
+        var settings = new MailContactIndex.Schedule(_priority, _full, _paused);
+        var lookup = await Access.FindAccountAsync(await Access.ResolveAsync(AuthState), target.Id, ConsoleAccountAction.Edit);
+        _notice = lookup.Allowed && Index.Configure(target, settings) ? "Schedule saved." : "Check permissions and intervals.";
+    }
+
+    private async Task Refresh(bool rebuild)
+    {
+        _confirm = false;
         _pending = true;
         var target = Account;
-        var lookup = await Access.FindAccountAsync(await Access.ResolveAsync(AuthState), target.Id, ConsoleAccountAction.View);
-        _notice = lookup.Allowed && Index.Request(target) ? null : "Reload to check availability.";
+        var lookup = await Access.FindAccountAsync(await Access.ResolveAsync(AuthState), target.Id, ConsoleAccountAction.Edit);
+        _notice = lookup.Allowed && Index.Request(target, rebuild) ? null : "Reload to check availability.";
         if (_notice != null) _pending = false;
     }
 
     private static string Stamp(DateTimeOffset? date) => date?.UtcDateTime.ToString("dd MMM HH:mm:ss") ?? "—";
-    private static string Size(long bytes) => bytes >= 1048576 ? $"{bytes / 1048576d:N1} MiB" : $"{bytes / 1024d:N1} KiB";
+    private static string Size(long bytes) => bytes < 1024 ? $"{bytes} B" : bytes >= 1048576 ? $"{bytes / 1048576d:N1} MiB" : $"{bytes / 1024d:N1} KiB";
 }

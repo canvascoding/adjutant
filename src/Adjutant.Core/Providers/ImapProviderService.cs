@@ -215,7 +215,7 @@ public partial class ImapProviderService : IImapProviderService, IAsyncDisposabl
 
     private async Task<ImapClient> OpenImapAsync(ImapAccountConfig cfg, CancellationToken ct)
     {
-        var client = new ImapClient();
+        var client = new ImapClient(new Services.IndexMetrics());
         try
         {
             await ConnectGuardedAsync(client, cfg.ImapHost, cfg.ImapPort, ct);
@@ -357,7 +357,7 @@ public partial class ImapProviderService : IImapProviderService, IAsyncDisposabl
         {
             try
             {
-                await existing.NoOpAsync(ct);
+                if (Services.IndexMetrics.Active.Value == null) await existing.NoOpAsync(ct);
                 return (existing, true);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)

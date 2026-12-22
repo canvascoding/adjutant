@@ -18,9 +18,9 @@ public sealed class ListCalendarsTool(
     IProviderServiceFactory providerFactory,
     ILogger<ListCalendarsTool> logger)
 {
-    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("List all calendars from one or all accounts. Returns id, accountId, name, owner, canEdit, and isDefault for each calendar. Use the id and accountId when calling get_calendar_events or create_event to target a specific calendar.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("List all calendars from one or all accounts. Returns id, accountId, name, owner, canEdit, and isDefault for each calendar. Use the id and accountId when calling get_calendar_events or create_event to target a specific calendar." + ListPages.Instructions)]
     public async Task<string> ListCalendars(
-        [Description("Account ID to list calendars for, or omit for all accounts. Obtain from list_accounts.")] string? accountId = null)
+        [Description("Account ID to list calendars for, or omit for all accounts. Obtain from list_accounts.")] string? accountId = null, int count = 15, string? cursor = null)
     {
         logger.LogInformation("Listing calendars: accountId={AccountId}", accountId);
 
@@ -53,6 +53,9 @@ public sealed class ListCalendarsTool(
             };
         }
 
+        var scope = ListPages.Scope(validAccounts, new { tool = nameof(ListCalendars), accountId }, count);
+        if (cursor != null) return ListPages.Continue(scope, cursor, count);
+
         try
         {
             // Query all accounts in parallel
@@ -78,9 +81,7 @@ public sealed class ListCalendarsTool(
             var results = await Task.WhenAll(tasks);
             var allCalendars = results.SelectMany(c => c).ToList();
 
-            var response = new
-            {
-                calendars = allCalendars.Select(c => new
+            return ListPages.Start(scope, "calendars", allCalendars.Select(c => new
                 {
                     id = c.Id,
                     accountId = c.AccountId,
@@ -88,17 +89,7 @@ public sealed class ListCalendarsTool(
                     owner = c.Owner,
                     canEdit = c.CanEdit,
                     isDefault = c.IsDefault
-                }),
-                warnings = warnings.Count > 0 ? warnings : null
-            };
-
-            logger.LogInformation("Retrieved {Count} calendars from {AccountCount} accounts",
-                allCalendars.Count, validAccounts.Count);
-
-            return JsonSerializer.Serialize(response, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
+                }), count, warnings);
         }
         catch (Exception ex) when (ex is not McpException)
         {

@@ -57,9 +57,10 @@ public sealed class GetEmailsTool(
         }
 
         if (count < 1) throw new McpException("Use a positive count.");
-        var scope = MailPages.Scope(validAccounts, new { tool = nameof(GetEmailsTool), unreadOnly, folder });
+        var scope = MailPages.Scope(validAccounts, new { tool = nameof(GetEmailsTool), accountId, unreadOnly, folder });
         var imapProviders = new System.Collections.Concurrent.ConcurrentDictionary<string, Adjutant.Core.Providers.ImapProviderService>();
-        if (cursor != null)
+        var last = cursor == null ? null : MailPages.Resume(scope, cursor);
+        if (cursor != null && last == null)
         {
             foreach (var a in validAccounts)
                 if (providerFactory.GetProvider(a.Provider) is Adjutant.Core.Providers.ImapProviderService service)
@@ -67,6 +68,12 @@ public sealed class GetEmailsTool(
             return await MailPages.Continue(scope, cursor, count, new(imapProviders), cancellationToken);
         }
 
+        var pending = new System.Collections.Concurrent.ConcurrentDictionary<string, Adjutant.Core.Providers.ImapProviderService.Scan>();
+        if (last != null)
+        {
+            validAccounts = validAccounts.Where(a => last.Pending.ContainsKey(a.Id)).ToList();
+            warnings.AddRange(last.Warnings.Where(w => w is not MailPages.Progress));
+        }
         try
         {
             // Query all accounts in parallel
@@ -82,9 +89,12 @@ public sealed class GetEmailsTool(
                         limit.CancelAfter(TimeSpan.FromSeconds(25));
                         var page = await imap.SearchMailboxAsync(account.Id, "", 50000, null, null,
                             string.IsNullOrWhiteSpace(folder) ? "inbox" : folder, null, null, null, null,
-                            0, unreadOnly, null, limit.Token);
+                            0, unreadOnly, null, limit.Token, last?.Pending.GetValueOrDefault(account.Id));
+                        if (page.Next != null) pending[account.Id] = page.Next;
                         lock (warnings)
-                            foreach (var warning in page.Warnings) warnings.Add(new { accountId = account.Id, warning });
+                            foreach (var warning in page.Warnings)
+                                warnings.Add(page.Next != null && warning.StartsWith("Incomplete search.", StringComparison.Ordinal)
+                                    ? new MailPages.Progress(account.Id, warning) : (object)new { accountId = account.Id, warning });
                         return (IEnumerable<EmailMessage>)page.Messages;
                     }
                     var emails = await provider.GetEmailsAsync(account.Id, 100, unreadOnly, folder, cancellationToken);
@@ -105,7 +115,8 @@ public sealed class GetEmailsTool(
             });
 
             var results = await Task.WhenAll(tasks);
-            return await MailPages.Start(scope, results.SelectMany(e => e), warnings, count, new(imapProviders), cancellationToken);
+            return await MailPages.Start(scope, results.SelectMany(e => e), warnings, count, new(imapProviders), cancellationToken,
+                new(pending), last == null ? 0 : last.Prior + last.Rows.Length);
         }
         catch (Exception ex) when (ex is not McpException)
         {

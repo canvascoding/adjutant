@@ -1,5 +1,6 @@
 """ALL-INKL-style DAV fixture. Docker-internal, synthetic credentials only."""
 import hashlib
+import os
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ssl
@@ -41,6 +42,11 @@ CARDS = {
 CARDS = {name: ("BEGIN:VCARD\nVERSION:3.0\n"+fields+"\nEND:VCARD\n").replace("\n", "\r\n")
          for name, fields in CARDS.items()}
 
+
+if os.getenv("PAGE_FIXTURE"):
+    for n in range(10000):
+        name = "Álvarez" if n < 75 else "Smith"
+        CARDS[f"test{n}.vcf"] = f"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{name} {n}\r\nORG:Escuela\r\nEMAIL:test{n}@lab.example\r\nEND:VCARD\r\n"
 
 class Dav(BaseHTTPRequestHandler):
     def contacts(self, body):
@@ -119,6 +125,16 @@ class Dav(BaseHTTPRequestHandler):
             prop = "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Digest</d:displayname>"
         elif self.command == "REPORT":
             assert self.path == ROOT and b"calendar-query" in body
+            if os.getenv("PAGE_FIXTURE"):
+                self.send_response(207)
+                self.send_header("Content-Type","application/xml")
+                self.end_headers()
+                self.wfile.write(b'<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">')
+                for i in range(5000):
+                    event = EVENT.replace("digest@",f"digest{i}@")
+                    self.wfile.write(f'<d:response><d:href>{ROOT}{i}.ics</d:href><d:propstat><d:prop><c:calendar-data>{event}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'.encode())
+                self.wfile.write(b'</d:multistatus>')
+                return
             href += "event.ics"
             prop = f"<c:calendar-data>{EVENT}</c:calendar-data>"
         else:

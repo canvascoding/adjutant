@@ -17,9 +17,16 @@ time, which is rarely what you want.
 Use the local times when surfacing to the user; use the UTC times when
 comparing or scheduling.
 
+## Reading pages
+
+Use the same tool and unchanged filters with `cursor=nextCursor` when more
+results are needed. Stop once you have the requested matches. Check
+`searchComplete` and warnings before claiming full coverage. The byte limit
+can shorten a page. An expired cursor requires a fresh search.
+
 ## Tool reference
 
-### `list_calendars(accountId?)`
+### `list_calendars(accountId?, count=15, cursor?)`
 
 Returns `id, accountId, name, owner, canEdit, isDefault` per calendar.
 Fans out across all accounts when `accountId` is omitted. Use the
@@ -27,7 +34,7 @@ returned `id` + `accountId` to scope `get_calendar_events` or
 `create_event` to a specific calendar; otherwise the default calendar is
 used.
 
-### `get_calendar_events(timeZone, startDate?, endDate?, accountId?, calendarId?, count=50, includeAttendeeDetails=false)`
+### `get_calendar_events(timeZone, startDate?, endDate?, accountId?, calendarId?, count=20, includeAttendeeDetails=false, cursor?)`
 
 - `timeZone` (required) — IANA name; controls the `_local` times in
   output and how `startDate`/`endDate` are interpreted.
@@ -40,7 +47,7 @@ used.
 - `accountId` fans out across all enabled accounts when omitted (like
   `list_calendars`). Provide it to scope to one account, or provide
   `calendarId` alone to resolve the account when it uniquely identifies one.
-- `count` is per-account.
+- `count` is a page size across accounts, capped at 30.
 - `includeAttendeeDetails` adds `attendeeDetails` to each event: every
   attendee's `email, name, responseStatus, type, isOrganizer`. Leave it
   off unless you need other people's responses; big meetings make the

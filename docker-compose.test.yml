@@ -15,6 +15,8 @@ services:
     volumes:
       - ${LAB_DIR:?}/tls:/tls:ro
   digest:
+    environment:
+      PAGE_FIXTURE: ${PAGE_FIXTURE:-}
     image: python:3.13-alpine
     command: python /tests/digest.py
     networks:

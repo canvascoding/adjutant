@@ -100,9 +100,10 @@ public partial class ImapProviderService
         }, ct);
     }
 
-    internal async Task<(List<EmailMessage> Messages, List<string> Warnings)> SearchMailboxAsync(
+    internal sealed record Scan(string[] Paths, int Index, uint? Validity = null, uint? Before = null);
+    internal async Task<(List<EmailMessage> Messages, List<string> Warnings, Scan? Next)> SearchMailboxAsync(
         string accountId, string query, int count, DateTime? from, DateTime? to, string? folder,
-        string? sender, string? recipient, string? subject, string? body, int folderOffset, bool unreadOnly, bool? hasAttachments, CancellationToken ct)
+        string? sender, string? recipient, string? subject, string? body, int folderOffset, bool unreadOnly, bool? hasAttachments, CancellationToken ct, Scan? resume = null)
     {
         var cfg = await ResolveConfigAsync(accountId);
         var filter = string.IsNullOrWhiteSpace(query) ? SearchQuery.All :
@@ -120,11 +121,11 @@ public partial class ImapProviderService
         {
             var results = new List<EmailMessage>();
             var warnings = new List<string>();
-            var folders = await DirectoryAsync(client, false, ct);
+            var folders = await DirectoryAsync(client, resume == null && string.IsNullOrWhiteSpace(folder), ct);
             if (!string.IsNullOrWhiteSpace(folder))
             {
                 var target = await FindFolderAsync(client, cfg, folder, folders, warnings, ct);
-                if (target == null) return (results, warnings);
+                if (target == null) return (results, warnings, (Scan?)null);
                 folders = [target];
             }
             else
@@ -136,40 +137,60 @@ public partial class ImapProviderService
                         f.Name is "Archiv" or "Archive").ToArray();
             }
 
+            var paths = resume?.Paths ?? folders.Select(f => f.FullName).ToArray();
+            if (resume != null)
+            {
+                var byPath = folders.ToDictionary(f => f.FullName);
+                if (paths.Any(p => !byPath.ContainsKey(p)))
+                    throw new ProviderOperationException("Folder list changed. Restart the search.");
+                folders = paths.Select(p => byPath[p]).ToArray();
+                folderOffset = resume.Index;
+            }
+            Scan? next = null;
             // A single large BODY search can exceed the page budget. Interrupt that command
             // without discarding earlier matches. An explicitly targeted folder gets the full timeout.
             using var page = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (string.IsNullOrWhiteSpace(folder)) page.CancelAfter(TimeSpan.FromSeconds(12));
+            page.CancelAfter(TimeSpan.FromSeconds(resume != null || !string.IsNullOrWhiteSpace(folder) ? 21 : 12));
             for (int i = folderOffset; i < folders.Length; i++)
             {
                 if (i - folderOffset >= 200 || page.IsCancellationRequested)
                 {
                     ct.ThrowIfCancellationRequested();
-                    warnings.Add($"Incomplete search. Repeat with folderOffset={i} to continue through {folders.Length} folders.");
+                    warnings.Add($"Incomplete search. Pass nextCursor with unchanged filters to continue through {folders.Length} folders.");
+                    next = new(paths, i);
                     break;
                 }
                 var f = folders[i];
+                var before = i == resume?.Index ? resume.Before : null;
+                var validity = i == resume?.Index ? resume.Validity : null;
                 try
                 {
                     await f.OpenAsync(FolderAccess.ReadOnly, page.Token);
+                    if (validity.HasValue && validity != f.UidValidity)
+                        throw new ProviderOperationException("Mailbox changed. Restart the search.");
+                    validity = f.UidValidity;
                     if (f.Count == 0) continue;
                     var ids = await f.SearchAsync(filter, page.Token);
                     var defer = ids.Count > 30;
+                    var upperBound = before;
                     var items = defer ? MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate
                         : EnvelopeItems & ~MessageSummaryItems.Headers;
                     if (hasAttachments.HasValue) items |= MessageSummaryItems.BodyStructure;
-                    foreach (var batch in ids.OrderByDescending(u => u.Id).Chunk(hasAttachments.HasValue ? 250 : 1000))
+                    foreach (var batch in ids.Where(u => !upperBound.HasValue || u.Id < upperBound).OrderByDescending(u => u.Id).Chunk(hasAttachments.HasValue ? 250 : 1000))
                     {
                         var summaries = await f.FetchAsync(batch, items, page.Token);
                         var requested = batch.ToHashSet();
-                        foreach (var summary in summaries.Where(s => requested.Contains(s.UniqueId) && (defer || s.Envelope != null)))
+                        if (summaries.Count(s => requested.Contains(s.UniqueId) && (defer || s.Envelope != null)) != batch.Length)
+                            warnings.Add("Mailbox changed during the scan. Restart for current results.");
+                        foreach (var summary in summaries.Where(s => requested.Contains(s.UniqueId) && (defer || s.Envelope != null))
+                            .OrderByDescending(s => s.UniqueId.Id))
                         {
                             if (hasAttachments.HasValue && summary.Attachments.Any() != hasAttachments.Value) continue;
                             if (results.Count == count)
                             {
-                                warnings.Add("Snapshot limit reached. Split this search into smaller date ranges or folders.");
-                                return (results, warnings);
+                                return (results, warnings, new Scan(paths, i, validity, before));
                             }
+                            before = summary.UniqueId.Id;
                             results.Add(defer ? new EmailMessage
                             {
                                 AccountId = accountId, Id = FormatEmailId(f.FullName, f.UidValidity, summary.UniqueId.Id),
@@ -181,8 +202,11 @@ public partial class ImapProviderService
                 catch (Exception ex) when (page.IsCancellationRequested && !ct.IsCancellationRequested &&
                     (ex is OperationCanceledException || IsConnectionException(ex)))
                 {
-                    warnings.Add($"Incomplete search. Search folder '{f.FullName}' separately. " +
-                        $"Continue with folderOffset={i + 1} for the remaining {folders.Length - i - 1} folders.");
+                    next = new(paths, i, validity, before);
+                    if (resume != null && resume.Index == i && resume.Before == before)
+                        throw new ProviderOperationException("Folder search timed out again. Narrow by date or filter.");
+                    warnings.Add("Incomplete search. Pass nextCursor to resume inside the interrupted folder. " +
+                        $"Only for legacy clients, search this folder separately then use folderOffset={i + 1}.");
                     break;
                 }
                 catch (Exception ex) when (ex is ImapCommandException or FolderNotFoundException or UnauthorizedAccessException)
@@ -190,7 +214,7 @@ public partial class ImapProviderService
                     warnings.Add($"Could not search folder: {f.FullName}");
                 }
             }
-            return (results.OrderByDescending(m => m.ReceivedDateTime).Take(count).ToList(), warnings);
+            return (results.OrderByDescending(m => m.ReceivedDateTime).Take(count).ToList(), warnings, next);
         }, ct);
     }
 }

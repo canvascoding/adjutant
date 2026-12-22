@@ -44,6 +44,28 @@ while b:=s.recv(65536): os.write(1,b)
         throw e;
     });
     await stamp.filter({hasNotText:before}).waitFor({timeout:25000});
+    await card.getByText(/^Schedule ·/).click();
+    const priority = card.getByLabel("Inbox and sent (minutes)");
+    await priority.fill("6");
+    const paused = card.getByLabel("Pause after current run");
+    await paused.check();
+    await card.getByRole("button",{name:"Save schedule"}).click();
+    await card.getByText("Schedule saved.").waitFor();
+    await card.getByText("Paused", {exact:true}).waitFor();
+    await card.getByText("Rebuild index",{exact:true}).click();
+    await card.getByText("Confirm rebuild",{exact:true}).waitFor();
+    await card.getByText("Cancel",{exact:true}).click();
+    await paused.uncheck();
+    await priority.fill("5");
+    await card.getByRole("button",{name:"Save schedule"}).click();
+    await card.getByText("Current",{exact:true}).waitFor();
+    await card.getByText(/^Last run/).click();
+    await card.getByText(/IMAP commands/).waitFor();
+    assert.match(await card.innerText(), /[1-9]\d* IMAP commands/);
+    await card.getByText("Rebuild index",{exact:true}).click();
+    await card.getByText("Confirm rebuild",{exact:true}).click();
+    await card.getByText("Refresh queued").waitFor();
+    console.log("PASS schedule, pause, resume, worker counters, rebuild confirmation");
     console.log("PASS authenticated admin cards, manual refresh and progress polling");
   } finally { await browser.close(); relay.close(); }
 })().catch(err=>{console.error(err.message);process.exitCode=1;});

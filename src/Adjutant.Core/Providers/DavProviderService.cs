@@ -924,21 +924,12 @@ public sealed class DavProviderService : IDavProviderService
 
     private static bool ContactMatches(Contact contact, string query)
     {
-        var q = query.Trim();
-        if (q.Length == 0)
-            return true;
-
-        return Contains(contact.DisplayName)
-            || Contains(contact.GivenName)
-            || Contains(contact.Surname)
-            || Contains(contact.CompanyName)
-            || Contains(contact.JobTitle)
-            || contact.EmailAddresses.Any(e => Contains(e.Address))
-            || contact.PhoneNumbers.Any(p => Contains(p.Number));
-
-        bool Contains(string? value) =>
-            !string.IsNullOrEmpty(value)
-            && value.Contains(q, StringComparison.OrdinalIgnoreCase);
+        var text = Services.ContactText.Fold(string.Join(" ", contact.DisplayName,
+            contact.GivenName, contact.Surname, contact.CompanyName, contact.JobTitle,
+            string.Join(" ", contact.EmailAddresses.Select(e => e.Address)),
+            string.Join(" ", contact.PhoneNumbers.Select(p => p.Number))));
+        return Services.ContactText.Fold(query).Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .All(word => text.Contains(word, StringComparison.Ordinal));
     }
 
     // ── Email (unsupported) ──────────────────────────────────────────

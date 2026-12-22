@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text.Json;
 using Adjutant.Core.Models;
 using Adjutant.Core.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,11 +17,11 @@ public sealed class SearchContactsTool(
     IProviderServiceFactory providerFactory,
     ILogger<SearchContactsTool> logger)
 {
-    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Search contacts by name, email, or company for specific account or all accounts")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Search contacts by name, email, or company for specific account or all accounts" + ListPages.Instructions)]
     public async Task<string> SearchContacts(
         [Description("Search query string")] string query,
         [Description("Specific account ID, or omit for all accounts")] string? accountId = null,
-        [Description("Number of contacts to retrieve")] int count = 50)
+        [Description("Contacts per page, default 15, maximum 30")] int count = 15, string? cursor = null)
     {
         logger.LogInformation("Searching contacts: queryLength={QueryLength}, accountId={AccountId}, count={Count}",
             query?.Length ?? 0, accountId, count);
@@ -55,6 +54,9 @@ public sealed class SearchContactsTool(
             };
         }
 
+        var scope = ListPages.Scope(validAccounts, new { tool = nameof(SearchContacts), accountId, query }, count);
+        if (cursor != null) return ListPages.Continue(scope, cursor, count);
+
         try
         {
             var tasks = validAccounts.Select(async account =>
@@ -62,7 +64,10 @@ public sealed class SearchContactsTool(
                 try
                 {
                     var provider = providerFactory.GetProvider(account!.Provider);
-                    var contacts = await provider.SearchContactsAsync(account.Id, query, count, CancellationToken.None);
+                    var bound = provider is Providers.DavProviderService ? 20001 : 1000;
+                    var contacts = (await provider.SearchContactsAsync(account.Id, query, bound, CancellationToken.None)).ToList();
+                    if (contacts.Count >= bound)
+                        lock (warnings) warnings.Add(new { accountId = account.Id, warning = "Provider limit reached. Narrow the search." });
                     return contacts;
                 }
                 catch (Exception ex)
@@ -78,12 +83,10 @@ public sealed class SearchContactsTool(
 
             var results = await Task.WhenAll(tasks);
             var allContacts = results.SelectMany(c => c)
-                .OrderBy(c => c.DisplayName)
+                .OrderBy(c => c.DisplayName).ThenBy(c => c.AccountId).ThenBy(c => c.Id)
                 .ToList();
 
-            var response = new
-            {
-                contacts = allContacts.Select(c => new
+            return ListPages.Start(scope, "contacts", allContacts.Select(c => new
                 {
                     id = c.Id,
                     accountId = c.AccountId,
@@ -93,17 +96,7 @@ public sealed class SearchContactsTool(
                     phoneNumbers = c.PhoneNumbers.Select(p => p.Number),
                     companyName = c.CompanyName,
                     jobTitle = c.JobTitle
-                }),
-                warnings = warnings.Count > 0 ? warnings : null
-            };
-
-            logger.LogInformation("Found {Count} contacts matching the search from {AccountCount} accounts",
-                allContacts.Count, validAccounts.Count);
-
-            return JsonSerializer.Serialize(response, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
+                }), count, warnings);
         }
         catch (Exception ex) when (ex is not McpException)
         {

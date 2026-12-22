@@ -925,7 +925,7 @@ public class GetCalendarEventsToolTests
     }
 
     [TestMethod]
-    public async Task GetCalendarEvents_Count_OverFetchesForMarginAndAppliesPerAccount()
+    public async Task GetCalendarEvents_Count_OverFetchesForMarginAndPagesAcrossAccounts()
     {
         // Chicago 2026-09-26 runs from 05:00Z on the 26th to 05:00Z on the 27th.
         static List<CalendarEvent> EventsFor(string accountId) =>
@@ -942,7 +942,7 @@ public class GetCalendarEventsToolTests
         var acc2 = TestData.CreateAccount(id: "acc-2", provider: "google");
 
         var regExp = new IAccountRegistryCreateExpectations();
-        regExp.Setups.GetEnabledAccounts().ReturnValue([acc1, acc2]);
+        regExp.Setups.GetEnabledAccounts().ReturnValue([acc1, acc2]).ExpectedCallCount(3);
 
         var calls = new List<ProviderCall>();
         var factExp = new IProviderServiceFactoryCreateExpectations();
@@ -957,9 +957,20 @@ public class GetCalendarEventsToolTests
         // One local day plus two margin days: ceil(2 * 3 / 1) = 6 per provider call.
         Assert.AreEqual(2, calls.Count);
         Assert.IsTrue(calls.All(c => c.Count == 6));
-        CollectionAssert.AreEquivalent(
-            new[] { "acc-1-in-1", "acc-1-in-2", "acc-2-in-1", "acc-2-in-2" },
-            EventIds(result));
+        var ids = new List<string>();
+        for (int page = 0; page < 3; page++)
+        {
+            var root = JsonSerializer.Deserialize<JsonElement>(result);
+            Assert.AreEqual(2, root.GetProperty("returned").GetInt32());
+            ids.AddRange(EventIds(result));
+            var cursor = root.GetProperty("nextCursor").GetString();
+            if (page == 2) Assert.IsNull(cursor);
+            else result = await tool.GetCalendarEvents("America/Chicago", new DateTime(2026, 9, 26),
+                new DateTime(2026, 9, 26), null, count: 2, cursor: cursor);
+        }
+        CollectionAssert.AreEqual(new[] { "acc-1-in-1", "acc-2-in-1", "acc-1-in-2", "acc-2-in-2",
+            "acc-1-in-3", "acc-2-in-3" }, ids);
+        Assert.AreEqual(2, calls.Count);
     }
 
     [TestMethod]

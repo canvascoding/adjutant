@@ -16,9 +16,20 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
     IImapProviderService service, IDataProtectionProvider keys, ILogger<MailContactIndex> logger)
 {
     public sealed record Status(string State, DateTimeOffset? LastUpdate = null, DateTimeOffset? LastFull = null,
-        int Completed = 0, int Total = 0, int Addresses = 0, long Bytes = 0, bool Stale = false);
+        int Completed = 0, int Total = 0, int Addresses = 0, long Bytes = 0, bool Stale = false, int Messages = 0);
     internal sealed record Snapshot(DateTimeOffset Updated, DateTimeOffset Full, DateTimeOffset Checked,
-        Dictionary<string, FolderHistory> Folders);
+        Dictionary<string, FolderHistory> Folders)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public Correspondence[] Summary { get; init; } = [];
+    }
+    public sealed record Schedule(int Priority = 5, int Full = 30, bool Paused = false)
+    {
+        public bool Valid => Priority is >= 1 and <= 60 && Full >= Priority && Full <= 720;
+    }
+    public sealed record Run(DateTimeOffset End, double Seconds, bool Failed, long Traffic,
+        int Commands, int Headers, int Removed, int Skipped, long Written, string? Extensions);
+    public sealed record Dashboard(Schedule Settings, DateTimeOffset? Next, Run[] Runs);
     internal enum Work { None, Priority, Full, Check }
     private sealed class Entry(AccountInfo account)
     {
@@ -29,6 +40,10 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
         public bool Started;
         public int Requested;
         public DateTimeOffset Retry;
+        public volatile Schedule Settings = new();
+        public volatile Run[] History = [];
+        public DateTimeOffset? Next;
+        public int Failures;
     }
     private readonly ConcurrentDictionary<string, Entry> entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim wake = new(0, 1);
@@ -43,10 +58,33 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
 
     public Status? GetStatus(AccountInfo account) => Lookup(account)?.Info;
 
-    public bool Request(AccountInfo account)
+    public Dashboard? Metrics(AccountInfo account)
+    {
+        var e = Lookup(account);
+        if (e == null) return null;
+        lock (e) return new(e.Settings, e.Next, e.History.Where(r => r.End > DateTimeOffset.UtcNow.AddDays(-1)).ToArray());
+    }
+
+    public bool Configure(AccountInfo account, Schedule schedule)
+    {
+        var e = Lookup(account);
+        if (e == null || !schedule.Valid) return false;
+        lock (e)
+        {
+            var (file, protector) = Storage(account);
+            var temp = file + ".settings.tmp";
+            File.WriteAllBytes(temp, protector.CreateProtector("schedule").Protect(JsonSerializer.SerializeToUtf8Bytes(schedule)));
+            File.Move(temp, file + ".settings", true);
+            e.Settings = schedule;
+        }
+        try { wake.Release(); } catch (SemaphoreFullException) { }
+        return true;
+    }
+
+    public bool Request(AccountInfo account, bool rebuild = false)
     {
         var entry = Lookup(account);
-        if (entry == null || entry.Info.State == "Updating" || Interlocked.Exchange(ref entry.Requested, 1) != 0)
+        if (entry == null || entry.Info.State == "Updating" || Interlocked.CompareExchange(ref entry.Requested, rebuild ? 2 : 1, 0) != 0)
             return false;
         try { wake.Release(); } catch (SemaphoreFullException) { }
         return true;
@@ -100,17 +138,83 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
         return (Path.Combine(dir, name + ".snapshot"), keys.CreateProtector("Adjutant.ContactIndex.v2", name, binding));
     }
 
+    internal static Correspondence[] Summarize(IEnumerable<FolderHistory> folders, HashSet<string>? filter = null)
+    {
+        return folders.SelectMany(f => f.Messages.Values)
+            .SelectMany(m => m.Addresses.Select(a => (m.Date, Address: a)))
+            .Where(x => filter == null || filter.Contains(x.Address.Email))
+            .GroupBy(x => x.Address.Email, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var name = g.Where(x => x.Address.Name.Length > 0).DefaultIfEmpty().MaxBy(x => x.Date).Address?.Name ?? "";
+                var search = ContactText.Fold(g.Key + " " + string.Join(" ", g.Select(x => x.Address.Name).Distinct()));
+                return new Correspondence(g.Max(x => x.Date), [new SummaryUse(g.Key, name,
+                    g.Any(x => x.Address.DifferentReply), search, g.Count(),
+                    g.Count(x => x.Address.Role == "sentTo"), g.Count(x => x.Address.Role == "receivedFrom"),
+                    g.Count(x => x.Address.Role == "cc"), g.Count(x => x.Address.Role == "replyTo" || x.Address.DifferentReply))]);
+            }).ToArray();
+    }
+
+    // Retain unchanged address aggregates. Removing the last reference in one
+    // folder can still leave another copy in an archive or in Sent.
+    internal static Correspondence[] UpdateSummary(Snapshot? prior, Dictionary<string, FolderHistory> folders)
+    {
+        if (prior == null) return Summarize(folders.Values);
+        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in folders.Keys.Union(prior.Folders.Keys))
+        {
+            var old = prior.Folders.GetValueOrDefault(path)?.Messages;
+            var fresh = folders.GetValueOrDefault(path)?.Messages;
+            if (ReferenceEquals(old, fresh)) continue;
+            MarkChanges(old, fresh);
+            MarkChanges(fresh, old);
+        }
+        void MarkChanges(Dictionary<uint, Correspondence>? before, Dictionary<uint, Correspondence>? after)
+        {
+            if (before == null) return;
+            foreach (var (uid, message) in before)
+                if (!ReferenceEquals(message, after?.GetValueOrDefault(uid)))
+                    foreach (var address in message.Addresses) touched.Add(address.Email);
+        }
+        if (touched.Count == 0) return prior.Summary;
+        if (touched.Count > prior.Summary.Length / 2) return Summarize(folders.Values);
+        return prior.Summary.Where(m => !touched.Contains(m.Addresses[0].Email))
+            .Concat(Summarize(folders.Values, touched)).ToArray();
+    }
+
     private static Status Describe(Snapshot s, long bytes) => new("Current", s.Updated, s.Full,
-        s.Folders.Count, s.Folders.Count, s.Folders.Values.SelectMany(f => f.Messages.Values)
-            .SelectMany(m => m.Addresses).Select(a => a.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count(), bytes);
+        s.Folders.Count, s.Folders.Count, s.Summary.Length, bytes, Messages: s.Folders.Values.Sum(f => f.Messages.Count));
 
     private async Task UpdateAsync(Entry e, TimeSpan priority, TimeSpan full, CancellationToken stopping)
     {
         var now = DateTimeOffset.UtcNow;
-        var manual = Interlocked.Exchange(ref e.Requested, 0) != 0;
+        var request = Interlocked.Exchange(ref e.Requested, 0);
+        var manual = request > 0;
+        var rebuilding = request == 2;
         if (!manual && now < e.Retry) return;
+        if (!manual && e.Started && e.Settings.Paused)
+        {
+            e.Info = e.Info with { State = "Paused", Stale = true };
+            lock (e) e.Next = null;
+            return;
+        }
+        if (priority >= TimeSpan.FromMinutes(1))
+        {
+            priority = TimeSpan.FromMinutes(e.Settings.Priority);
+            full = TimeSpan.FromMinutes(e.Settings.Full);
+        }
+        if (e.Current is { } current)
+        {
+            var night = new DateTimeOffset(now.UtcDateTime.Date.AddHours(2), TimeSpan.Zero);
+            if (night <= current.Checked) night = night.AddDays(1);
+            lock (e) e.Next = new[] { current.Updated + priority, current.Full + full, night }.Min();
+        }
         var work = Due(e.Current, now, manual || !e.Started || e.Info.Stale, priority, full);
         if (work == Work.None) return;
+        var metrics = new IndexMetrics();
+        IndexMetrics.Active.Value = metrics;
+        long written = 0;
+        var failed = false;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         limit.CancelAfter(TimeSpan.FromMinutes(10));
         var ct = limit.Token;
@@ -118,6 +222,19 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
         {
             await CheckAccess(e.Account);
             var (file, protector) = Storage(e.Account);
+            if (!e.Started && File.Exists(file + ".settings"))
+            {
+                try
+                {
+                    var settings = JsonSerializer.Deserialize<Schedule>(protector.CreateProtector("schedule")
+                        .Unprotect(await File.ReadAllBytesAsync(file + ".settings", ct)));
+                    if (settings is { Valid: true }) e.Settings = settings;
+                }
+                catch (Exception ex) when (ex is CryptographicException or JsonException)
+                {
+                    e.Settings = new(Paused: true);
+                }
+            }
             if (!e.Started && File.Exists(file))
             {
                 try
@@ -126,6 +243,7 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
                     var saved = JsonSerializer.Deserialize<Snapshot>(protector.Unprotect(bytes));
                     if (saved != null)
                     {
+                        saved = saved with { Summary = Summarize(saved.Folders.Values) };
                         e.Current = saved;
                         e.Info = Describe(saved, bytes.Length) with { Stale = true };
                         e.Ready.TrySetResult();
@@ -138,14 +256,20 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
                 }
             }
             e.Started = true;
+            if (e.Settings.Paused && !manual)
+            {
+                e.Info = e.Info with { State = "Paused", Stale = true };
+                return;
+            }
+            if (rebuilding) work = Work.Check;
             var imap = (ImapProviderService)service;
             var cfg = await imap.ResolveConfigAsync(e.Account.Id);
             if (!e.Account.HasSameConnection(cfg.Account)) throw new ProviderOperationException("Account changed.");
-            var sources = await imap.ContactFoldersAsync(cfg, null, [], ct);
+            var previous = rebuilding ? null : e.Current;
+            var sources = work == Work.Priority
+                ? previous!.Folders.Where(p => p.Value.Priority).Select(p => new ContactFolder(p.Key, p.Value.Sent, true)).ToArray()
+                : await imap.ContactFoldersAsync(cfg, null, [], ct);
             if (sources.Length == 0) throw new ProviderOperationException("Empty folder listing.");
-            var previous = e.Current;
-            if (work == Work.Priority && (previous == null || !previous.Folders.Keys.ToHashSet()
-                    .SetEquals(sources.Select(x => x.Path)))) work = Work.Full;
             var folders = work == Work.Priority ? new Dictionary<string, FolderHistory>(previous!.Folders) : [];
             var targets = sources.Where(f => work != Work.Priority || f.Priority).ToArray();
             e.Info = e.Info with { State = "Updating", Completed = 0, Total = targets.Length };
@@ -153,7 +277,7 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
             {
                 ct.ThrowIfCancellationRequested();
                 var old = previous?.Folders.GetValueOrDefault(source.Path);
-                folders[source.Path] = await imap.RefreshFolderAsync(cfg, source, old, () => CheckAccess(e.Account), ct);
+                folders[source.Path] = await imap.RefreshFolderAsync(cfg, source, old, () => CheckAccess(e.Account), ct, work == Work.Check);
                 e.Info = e.Info with { Completed = e.Info.Completed + 1 };
             }
             await CheckAccess(e.Account);
@@ -161,37 +285,87 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
             {
                 // Check for renamed, reclassified or newly created folders during a long scan.
                 var verified = await imap.ContactFoldersAsync(cfg, null, [], ct);
-                if (!sources.ToHashSet().SetEquals(verified))
+                if (!sources.Select(f => (f.Path, f.Sent, f.Priority)).ToHashSet().SetEquals(verified.Select(f => (f.Path, f.Sent, f.Priority))))
                     throw new ProviderOperationException("Contact folder listing changed during reconciliation.");
             }
             var end = DateTimeOffset.UtcNow;
             var next = new Snapshot(end, work == Work.Priority ? previous!.Full : end,
                 work == Work.Check ? end : previous!.Checked, folders);
-            var encrypted = protector.Protect(JsonSerializer.SerializeToUtf8Bytes(next));
-            var temp = file + "." + Guid.NewGuid().ToString("N");
-            try
+            var changed = previous == null || previous.Folders.Count != folders.Count ||
+                folders.Any(p => !previous.Folders.TryGetValue(p.Key, out var old) ||
+                    !ReferenceEquals(p.Value.Messages, old.Messages));
+            if (changed)
             {
-                await File.WriteAllBytesAsync(temp, encrypted, ct);
-                await CheckAccess(e.Account);
-                File.Move(temp, file, true);
+                next = next with { Summary = UpdateSummary(previous, folders) };
+                var encrypted = protector.Protect(JsonSerializer.SerializeToUtf8Bytes(next));
+                var temp = file + "." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    await File.WriteAllBytesAsync(temp, encrypted, ct);
+                    await CheckAccess(e.Account);
+                    File.Move(temp, file, true);
+                    written = encrypted.Length;
+                }
+                finally { File.Delete(temp); }
             }
-            finally { File.Delete(temp); }
+            else next = next with { Summary = previous!.Summary };
+            await CheckAccess(e.Account);
             e.Current = next;
-            e.Info = Describe(next, encrypted.Length);
-            logger.LogInformation("Contact index {Kind} complete, {Folders} folders, {Addresses} addresses",
-                work, e.Info.Total, e.Info.Addresses);
+            e.Info = Describe(next, changed ? written : e.Info.Bytes);
+            if (work == Work.Check || previous == null) RetireLegacy(cfg, next);
+            e.Failures = 0;
+            e.Retry = default;
+            logger.LogInformation("Contact index {Kind} complete, {Folders} folders, {Addresses} addresses, {Commands} commands, {Traffic} bytes, {Written} bytes written, extensions {Features}",
+                work, e.Info.Total, e.Info.Addresses, metrics.Commands, metrics.Bytes, written, metrics.Capabilities);
         }
         catch (Exception ex) when (!stopping.IsCancellationRequested)
         {
             e.Info = e.Info with { State = "Retry pending", Stale = true };
-            e.Retry = DateTimeOffset.UtcNow.AddSeconds(Math.Min(priority.TotalSeconds, 60));
+            failed = true;
+            e.Retry = DateTimeOffset.UtcNow.AddSeconds(Math.Min(900, Math.Min(priority.TotalSeconds, 60) * (1 << Math.Min(e.Failures++, 4))));
+            lock (e) e.Next = e.Retry;
             logger.LogWarning("Contact index refresh failed ({Type}). Retaining prior generation.", ex.GetType().Name);
         }
-        finally { e.Ready.TrySetResult(); }
+        finally
+        {
+            IndexMetrics.Active.Value = null;
+            var end = DateTimeOffset.UtcNow;
+            lock (e)
+                e.History = [new Run(end, (end - now).TotalSeconds, failed, metrics.Bytes,
+                    metrics.Commands, metrics.Headers, metrics.Removed, metrics.Skipped, written, metrics.Capabilities),
+                    .. e.History.Where(r => r.End > end.AddDays(-1)).Take(1439)];
+            e.Ready.TrySetResult();
+        }
+    }
+
+    // Only retire authenticated, reproducible v1 cache files for this exact mailbox.
+    private void RetireLegacy(ImapAccountConfig cfg, Snapshot current)
+    {
+        var root = Path.Combine(ConfigurationPaths.GetDataDirectory(), "correspondents");
+        foreach (var (path, history) in current.Folders)
+        {
+            var key = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                accountId = cfg.Account.Id, cfg.Account.Owner, cfg.Account.OrganizationId, cfg.ImapHost,
+                cfg.ImapPort, cfg.Username, self = SenderAddress(cfg.Account), FullName = path, sent = history.Sent
+            })));
+            var file = Path.Combine(root, key + ".bin");
+            if (!File.Exists(file)) continue;
+            try
+            {
+                keys.CreateProtector("Adjutant.MailHistory.v1", key, history.Validity.ToString())
+                    .Unprotect(File.ReadAllBytes(file));
+                File.Delete(file);
+            }
+            catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException)
+            {
+                logger.LogDebug("Legacy contact cache retained.");
+            }
+        }
     }
 
     internal async Task<IEnumerable<Correspondence>> ReadAsync(AccountInfo account, string? folder,
-        List<string> warnings, CancellationToken ct)
+        List<string> warnings, CancellationToken ct, bool aggregate = false)
     {
         await CheckAccess(account);
         var entry = Lookup(account);
@@ -218,8 +392,8 @@ public sealed class MailContactIndex(IAccountRegistry registry, IAccountOwnerSta
             warnings.Add("The background contact index is not ready. Retry later or select a specific folder.");
             return [];
         }
-        if (entry.Info.Stale || DateTimeOffset.UtcNow - current.Full > TimeSpan.FromMinutes(35))
+        if (entry.Info.Stale || DateTimeOffset.UtcNow - current.Full > TimeSpan.FromMinutes(entry.Settings.Full + 5))
             warnings.Add($"Last complete index from {current.Full:u}. Refresh pending.");
-        return current.Folders.Values.SelectMany(f => f.Messages.Values);
+        return aggregate ? current.Summary : current.Folders.Values.SelectMany(f => f.Messages.Values);
     }
 }

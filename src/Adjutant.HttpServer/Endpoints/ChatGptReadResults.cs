@@ -32,7 +32,15 @@ internal static class ChatGptReadResults
                 if (ContactTool(request.Params?.Name) &&
                     request.User?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") != true)
                     throw new McpException("Reconnect and explicitly authorize reading contacts.");
-                return Format(request.Params?.Name, await next(request, ct));
+                var prior = Adjutant.Core.Tools.PageCaller.Id;
+                try
+                {
+                    Adjutant.Core.Tools.PageCaller.Id = System.Text.Json.JsonSerializer.Serialize(
+                        request.User?.Claims.Where(c => c.Type is "sub" or "client_id" or "azp" or "oi_au_id"
+                            or System.Security.Claims.ClaimTypes.NameIdentifier).OrderBy(c => c.Type).Select(c => c.Value));
+                    return Format(request.Params?.Name, await next(request, ct));
+                }
+                finally { Adjutant.Core.Tools.PageCaller.Id = prior; }
             });
         });
 
@@ -151,7 +159,8 @@ internal static class ChatGptReadResults
             isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional
         }));
         var number = new { type = "integer" };
-        var mailList = Result(new { emails, warnings, returned = number, hasMore = flag, nextCursor = optional, searchComplete = flag }, "emails", "messages");
+        var totalMatches = new { type = new[] { "integer", "null" } };
+        var mailList = Result(new { emails, warnings, totalMatches, returned = number, hasMore = flag, nextCursor = optional, searchComplete = flag }, "emails", "messages");
         var contacts = ArrayOf(ObjectOf(new
         {
             id = str, accountId = str, displayName = str, addressBookName = optional, emailAddresses = strings,
@@ -166,9 +175,9 @@ internal static class ChatGptReadResults
                 messageCount = number, lastContact = optional, sentTo = number, receivedFrom = number,
                 cc = number, replyTo = number, differentReplyTo = flag
             })),
-            returned = number, hasMore = flag, ambiguous = flag, searchComplete = flag, warnings
+            returned = number, totalMatches, nextCursor = optional, hasMore = flag, ambiguous = flag, searchComplete = flag, warnings
         }, "contacts", "candidate addresses");
-        var contactList = Result(new { contacts, warnings }, "contacts", "contacts");
+        var contactList = Result(new { contacts, warnings, returned = number, totalMatches, hasMore = flag, nextCursor = optional, searchComplete = flag }, "contacts", "contacts");
         var calendars = ArrayOf(ObjectOf(new
             { id = str, accountId = str, name = str, owner = str, canEdit = flag, isDefault = flag }));
         var attendee = ObjectOf(new { email = str, name = str, responseStatus = str, type = str, isOrganizer = flag });
@@ -200,7 +209,7 @@ internal static class ChatGptReadResults
                 confirmationToken = optional, status = str }, null, "Check saved and status for the series change."),
             ["delete_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact deleted."),
             ["update_contact"] = Result(new { success = flag, accountId = str, contactId = str }, null, "Contact updated."),
-            ["list_address_books"] = Result(new { accountId = str, addressBooks = strings }, "addressBooks", "address books"),
+            ["list_address_books"] = Result(new { accountId = str, addressBooks = strings, warnings, returned = number, totalMatches, hasMore = flag, nextCursor = optional, searchComplete = flag }, "addressBooks", "address books"),
             ["get_contacts"] = contactList,
             ["search_contacts"] = contactList,
             ["search_email_contacts"] = history,
@@ -219,16 +228,17 @@ internal static class ChatGptReadResults
             ["list_accounts"] = Result(new { accounts }, "accounts", "accounts"),
             ["get_emails"] = mailList,
             ["list_mail_folders"] = Result(new { accountId = str, folders = ArrayOf(ObjectOf(new
-                { path = str, name = str, separator = str, selectable = flag, included = flag })) }, "folders", "folders"),
+                { path = str, name = str, separator = str, selectable = flag, included = flag })), warnings, returned = number, totalMatches, hasMore = flag, nextCursor = optional, searchComplete = flag }, "folders", "folders"),
             ["search_emails"] = mailList,
-            ["list_calendars"] = Result(new { calendars, warnings }, "calendars", "calendars"),
-            ["get_calendar_events"] = Result(new { timezone = str, events, warnings }, "events", "events"),
+            ["list_calendars"] = Result(new { calendars, warnings, returned = number, totalMatches, hasMore = flag, nextCursor = optional, searchComplete = flag }, "calendars", "calendars"),
+            ["get_calendar_events"] = Result(new { timezone = str, events, warnings, returned = number, totalMatches, hasMore = flag, nextCursor = optional, searchComplete = flag }, "events", "events"),
             ["get_email_details"] = Result(new
             {
                 id = str, accountId = str, subject = str, from = str, fromName = str,
                 mode = str, offset = number, hasMore = flag, nextOffset = new { type = new[] { "integer", "null" } },
                 to = strings, cc = strings, body = str, bodyFormat = str, receivedDateTime = str,
                 isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional,
+                nextAttachmentCursor = optional, totalAttachments = number,
                 attachments = ArrayOf(ObjectOf(new { name = str, size = new { type = "integer" },
                     contentType = str, attachmentId = optional }))
             }, null, "Message details retrieved."),

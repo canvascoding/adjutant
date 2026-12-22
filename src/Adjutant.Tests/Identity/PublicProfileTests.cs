@@ -541,6 +541,11 @@ public sealed class PublicProfileTests
         }
         var books = await Call("list_address_books", new { accountId = "book" });
         Assert.AreEqual("Testbuch", books.GetProperty("addressBooks")[0].GetString());
+        var firstContacts = await Call("get_contacts", new { accountId = "book", count = 1 });
+        var nextContacts = new { accountId = "book", count = 1, cursor = firstContacts.GetProperty("nextCursor").GetString() };
+        var followingContacts = await Call("get_contacts", nextContacts);
+        Assert.AreNotEqual(firstContacts.GetProperty("contacts")[0].GetProperty("id").GetString(),
+            followingContacts.GetProperty("contacts")[0].GetProperty("id").GetString());
         var cards = (await Call("get_contacts", new { accountId = "book" })).GetProperty("contacts");
         Assert.AreEqual(2, cards.EnumerateArray().Count(c => c.GetProperty("displayName").GetString() != "Test Person"));
         var found = (await Call("search_contacts", new { accountId = "book", query = "Colegio" })).GetProperty("contacts");
@@ -621,6 +626,8 @@ public sealed class PublicProfileTests
         var connections = app.Services.GetRequiredService<ConnectedApps>();
         var id = (await connections.ListAsync(AdjutantApp.Owner)).Single().ApplicationId;
         Assert.IsTrue(await connections.DisconnectAsync(id, AdjutantApp.Owner));
+        Assert.AreEqual(HttpStatusCode.Unauthorized,
+            (await Rpc(http, access, "get_contacts", args: nextContacts)).StatusCode);
         Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync(second)).StatusCode);
         Assert.AreEqual(HttpStatusCode.Unauthorized, (await Rpc(http, access)).StatusCode);
     }

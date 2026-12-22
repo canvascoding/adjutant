@@ -319,6 +319,10 @@ def main():
     # "Schiller" prioritizes the school folder, then the proxy stalls on the inbox.
     partial = find(query="Schiller", body="slowfixture")
     assert partial["emails"] == [hit] and "folderOffset=2" in str(partial["warnings"]), partial
+    assert partial["hasMore"] and not partial["searchComplete"]
+    continuation = find(body="slowfixture",cursor=partial["nextCursor"])
+    assert continuation["searchComplete"] and not continuation["hasMore"] and not continuation["emails"],continuation
+    assert continuation["totalMatches"] == 1
     assert not find(folderOffset=2)["emails"]
     assert not find()["emails"][0]["isRead"]
     print("PASS nested folders, global and filtered search, isolation, suggestions, spam/trash and unread flags")
