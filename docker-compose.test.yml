@@ -45,6 +45,7 @@ services:
     build: .
     environment:
       ASPNETCORE_ENVIRONMENT: Testing
+      ADJUTANT_FastContactIndex: "true"
       ADJUTANT_ADMIN_TOKEN: ${LAB_ADMIN:?}
       ADJUTANT_MCP_KEY: ${LAB_KEY:?}
       SSL_CERT_FILE: /cert.pem

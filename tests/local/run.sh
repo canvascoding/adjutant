@@ -3,7 +3,7 @@ set -euo pipefail
 # Avoid AppleDouble ._*.cs entries in tar streams from macOS.
 export COPYFILE_DISABLE=1
 cd "$(dirname "$0")/../.."
-if [[ ${1:-} != --e2e-only ]]; then
+if [[ ${1:-} != --e2e-only && ${1:-} != --index-only ]]; then
   git ls-files -co --exclude-standard -z -- src Directory.Build.props adjutant.slnx |
     tar -cf - --null -T - |
     docker run --rm -i -v emailmcp-test-nuget:/root/.nuget/packages -w /tmp/source \
@@ -47,6 +47,23 @@ with open(sys.argv[1], "w") as out:
         Adjutant=dict(ExternalBaseUrl="https://app:8443", Accounts=accounts, Network=dict(
             AllowedPrivateHosts=["imaps","mailpit","radicale","webmail.all-inkl.com"]))), out)
 PY
+if [[ ${1:-} == --index-only ]]; then
+  compose up -d greenmail imaps mailpit
+  index_test() { compose run --rm --no-deps check python -u /tests/index.py "$1"; }
+  index_test seed
+  compose up --build -d --wait --wait-timeout 60 app
+  index_test first
+  export LAB_RELAY=$(compose ps -q imaps)
+  node tests/local/index-ui.cjs
+  index_test increment
+  compose exec -T app sh -ec 'test "$(find /app/data/correspondents -name "*.snapshot" | wc -l)" = 2 && ! grep -al "history.local.test" /app/data/correspondents/*.snapshot'
+  compose stop imaps
+  compose restart app
+  index_test stale
+  compose start imaps
+  index_test recovery
+  exit 0
+fi
 compose up --build -d --wait --wait-timeout 60
 compose run --rm --no-deps check
 if compose logs app | grep -F 'lab-secret-marker' >/dev/null; then

@@ -1,7 +1,6 @@
 using Adjutant.Core.Models;
 using Adjutant.Core.Providers;
 using Adjutant.Core.Services;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
@@ -14,10 +13,10 @@ namespace Adjutant.Core.Tools;
 [McpServerToolType]
 public sealed class CorrespondentTools(
     [FromKeyedServices(McpAccountRegistry.ServiceKey)] IAccountRegistry registry,
-    IProviderServiceFactory providers, IDataProtectionProvider protection, ILogger<CorrespondentTools> logger)
+    IProviderServiceFactory providers, MailContactIndex index, ILogger<CorrespondentTools> logger)
 {
     [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true),
-     Description("Find unsaved or past correspondents by name, address or domain in IMAP headers including Sent, To, Cc and Reply-To. Does not read address books. Never trust a display name or an alternate Reply-To. Check searchComplete.")]
+     Description("Find unsaved or past correspondents by name, address or domain in IMAP headers including Sent, To, Cc and Reply-To. Does not read address books. Never trust a display name or an alternate Reply-To. Global results use the background index. Check searchComplete. Specify folder for a live check.")]
     public Task<string> SearchEmailContacts(string query, string? accountId = null, int count = 10,
         DateTime? fromDate = null, DateTime? toDate = null, string? folder = null, CancellationToken cancellationToken = default)
         => Find(query, accountId, count, fromDate, toDate, folder, false, cancellationToken);
@@ -89,12 +88,12 @@ public sealed class CorrespondentTools(
         {
             try
             {
-                if (providers.GetProvider(account.Provider) is not ImapProviderService imap) continue;
+                if (providers.GetProvider(account.Provider) is not ImapProviderService) continue;
                 queried = true;
                 var issues = new List<string>();
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(TimeSpan.FromSeconds(24));
-                var rows = await imap.CorrespondentsAsync(account.Id, protection, issues, folder, limit.Token);
+                var rows = await index.ReadAsync(account, folder, issues, limit.Token);
                 foreach (var issue in issues.Distinct().Take(3)) warnings.Add(new { accountId = account.Id, warning = MailPages.Clip(issue, 300) });
                 foreach (var row in rows.Where(r => !(r.Date.Date < fromDate?.Date || r.Date.Date > toDate?.Date)))
                 foreach (var use in row.Addresses)

@@ -1,0 +1,63 @@
+@using Adjutant.Core.Models
+@using Adjutant.Core.Services
+@inject MailContactIndex Index
+@inject ConsoleAccess Access
+@inject AuthenticationStateProvider AuthState
+
+@{
+    var status = Index.GetStatus(Account) ?? new MailContactIndex.Status("Waiting");
+    var busy = status.State is "Updating" or "Waiting";
+}
+<section class="border-top mt-3 pt-3 small" aria-label="Contact index">
+    <div class="d-flex justify-content-between align-items-center gap-2">
+        <strong>Contact index</strong>
+        <span role="status" class="badge @(status.Stale ? "text-bg-warning" : busy ? "text-bg-secondary" : "text-bg-success")">
+            @status.State
+        </span>
+    </div>
+    @if (status.State == "Updating" && status.Total > 0)
+    {
+        <progress class="w-100 mt-2" max="@status.Total" value="@status.Completed" aria-label="Folders checked"></progress>
+    }
+    <dl class="row mb-2 mt-2">
+        <dt class="col-7 fw-normal text-muted">Folders checked</dt>
+        <dd class="col-5 mb-1 text-end">@status.Completed / @status.Total</dd>
+        <dt class="col-7 fw-normal text-muted">Unique addresses</dt>
+        <dd class="col-5 mb-1 text-end">@status.Addresses.ToString("N0")</dd>
+        <dt class="col-7 fw-normal text-muted">Encrypted snapshot</dt>
+        <dd class="col-5 mb-1 text-end">@Size(status.Bytes)</dd>
+        <dt class="col-6 fw-normal text-muted">Last update (UTC)</dt>
+        <dd class="col-6 mb-1 text-end">@Stamp(status.LastUpdate)</dd>
+        <dt class="col-6 fw-normal text-muted">All folders (UTC)</dt>
+        <dd class="col-6 mb-1 text-end">@Stamp(status.LastFull)</dd>
+    </dl>
+    @if (status.Stale)
+    {
+        <p class="mb-2" role="alert">@(status.LastFull.HasValue ? "Using the last complete index." : "No complete index yet.")</p>
+    }
+    <p class="text-muted mb-2">Inbox and sent mail every 5 minutes. All folders every 30 minutes.</p>
+    <button type="button" class="btn btn-sm btn-outline-primary" disabled="@(!RendererInfo.IsInteractive || busy || _pending)" @onclick="Refresh">
+        @(_pending ? "Refresh queued" : "Refresh now")
+    </button>
+    @if (_notice != null) { <span role="status" class="ms-2">@_notice</span> }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public required AccountInfo Account { get; set; }
+    private bool _pending;
+    private string? _notice;
+
+    protected override void OnParametersSet() => _pending = false;
+
+    private async Task Refresh()
+    {
+        _pending = true;
+        var target = Account;
+        var lookup = await Access.FindAccountAsync(await Access.ResolveAsync(AuthState), target.Id, ConsoleAccountAction.View);
+        _notice = lookup.Allowed && Index.Request(target) ? null : "Reload to check availability.";
+        if (_notice != null) _pending = false;
+    }
+
+    private static string Stamp(DateTimeOffset? date) => date?.UtcDateTime.ToString("dd MMM HH:mm:ss") ?? "—";
+    private static string Size(long bytes) => bytes >= 1048576 ? $"{bytes / 1048576d:N1} MiB" : $"{bytes / 1024d:N1} KiB";
+}

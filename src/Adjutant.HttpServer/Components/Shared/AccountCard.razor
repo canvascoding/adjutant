@@ -92,6 +92,11 @@
                 }
             }
         </div>
+        @if (Account.Provider.ToLowerInvariant() is "imap" or "imap-smtp" &&
+             AccountActivity.IsActive(Account) && Account.Permissions.EmailRead && ProviderIssue is null)
+        {
+            <ContactIndexPanel Account="Account" @key="Account.Id" />
+        }
         <div class="mt-3 d-flex flex-wrap align-items-center gap-2">
             <span class="badge bg-info text-dark">@Account.Provider</span>
             <div class="btn-group btn-group-sm">

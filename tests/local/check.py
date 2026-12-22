@@ -462,7 +462,12 @@ def search_pages():
         sent["From"], sent["To"] = "bob@local.test", "Example Person <PERSON@sample.test>"
         sent.set_content("Test")
         assert c.append("Sent", None, None, sent.as_bytes())[0] == "OK"
-        merged, = call("search_email_contacts", accountId="bob", query="person@sample.test")["contacts"]
+        for _ in range(30):
+            hits = call("search_email_contacts", accountId="bob", query="person@sample.test")["contacts"]
+            if hits and hits[0]["sentTo"] == 1 and hits[0]["receivedFrom"] == 1000:
+                break
+            time.sleep(.5)
+        merged, = hits
         again = call("search_email_contacts", accountId="bob", query="person@sample.test")
         assert again["searchComplete"] and again["contacts"] == [merged]
         assert merged["sentTo"] == 1 and merged["receivedFrom"] == 1000, merged
@@ -477,5 +482,6 @@ def search_pages():
     print("PASS 1000 messages, cursor isolation, date-only, attachments, Unicode chunks, encrypted index refresh and header roles")
 
 
-main()
-search_pages()
+if __name__ == "__main__":
+    main()
+    search_pages()

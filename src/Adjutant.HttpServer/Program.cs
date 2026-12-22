@@ -210,6 +210,8 @@ public class Program
         // Background sweeper for the attachment store (uploads land here only
         // in HTTP mode, so eviction is HTTP-side too).
         builder.Services.AddHostedService<AttachmentEvictionService>();
+        builder.Services.AddSingleton<MailContactIndex>();
+        builder.Services.AddHostedService<ContactIndexWorker>();
         // Single-use attachment links (create_attachment_upload_link / create_attachment_download_link).
         builder.Services.AddSingleton<AttachmentLinkStore>();
 
