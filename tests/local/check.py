@@ -463,6 +463,8 @@ def search_pages():
         sent.set_content("Test")
         assert c.append("Sent", None, None, sent.as_bytes())[0] == "OK"
         merged, = call("search_email_contacts", accountId="bob", query="person@sample.test")["contacts"]
+        again = call("search_email_contacts", accountId="bob", query="person@sample.test")
+        assert again["searchComplete"] and again["contacts"] == [merged]
         assert merged["sentTo"] == 1 and merged["receivedFrom"] == 1000, merged
         seed_one(1001)
         assert history("person@")[0]["messageCount"] == 1001
