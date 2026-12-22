@@ -22,7 +22,7 @@ public class SearchEmailsToolTests
 
         var ex = await Assert.ThrowsExactlyAsync<McpException>(
             () => tool.SearchEmails(""));
-        Assert.AreEqual("query is required", ex.Message);
+        StringAssert.Contains(ex.Message, "get_emails");
     }
 
     [TestMethod]

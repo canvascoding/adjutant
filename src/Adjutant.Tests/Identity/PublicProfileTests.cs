@@ -235,7 +235,7 @@ public sealed class PublicProfileTests
             var hints = descriptor.GetProperty("annotations");
             var read = name is "list_accounts" or "list_address_books" or "get_contact_details" or "get_contacts"
                 or "search_contacts" or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
-                or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details";
+                or "resolve_contact" or "search_email_contacts" or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details";
             var invitations = native && name is "create_event" or "update_event";
             var external = invitations || name is "send_email" or "send_draft" or "apply_calendar_change" or "export_attachment";
             var destructive = invitations || name is "end_recurring_event" or "send_email" or "send_draft" or "apply_calendar_change"
@@ -253,7 +253,7 @@ public sealed class PublicProfileTests
             .Where(t => t.TryGetProperty("outputSchema", out _))
             .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("outputSchema"));
         var contacts = export || reviewed || editContacts;
-        Assert.AreEqual((reviewed ? 16 : 8) + (contacts ? 4 : 0) + (editContacts ? 2 : 0) + (native ? 1 : 0) + (endSeries ? 1 : 0), schemas.Count);
+        Assert.AreEqual((reviewed ? 17 : 9) + (contacts ? 5 : 0) + (editContacts ? 2 : 0) + (native ? 1 : 0) + (endSeries ? 1 : 0), schemas.Count);
         Assert.AreEqual(endSeries, schemas.ContainsKey("end_recurring_event"));
         if (!endSeries)
         {
@@ -280,7 +280,7 @@ public sealed class PublicProfileTests
             Assert.IsFalse(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
             Assert.IsTrue(tool.GetProperty("inputSchema").GetProperty("required").EnumerateArray().Any(k => k.GetString() == "accountId"));
         }
-        foreach (var name in new[] { "list_address_books", "get_contacts", "search_contacts", "get_contact_details" })
+        foreach (var name in new[] { "list_address_books", "get_contacts", "search_contacts", "get_contact_details", "resolve_contact" })
         {
             Assert.AreEqual(contacts, schemas.ContainsKey(name));
             if (!contacts)
@@ -549,6 +549,10 @@ public sealed class PublicProfileTests
         Assert.AreEqual("María Muster", person.GetProperty("displayName").GetString());
         Assert.AreEqual(2, person.GetProperty("emailAddresses").GetArrayLength());
         Assert.AreEqual("Testbuch", person.GetProperty("addressBookName").GetString());
+        var resolution = await Call("resolve_contact", new { accountId = "own", query = "Colegio" });
+        Assert.IsTrue(resolution.GetProperty("contacts")[0].GetProperty("inAddressBook").GetBoolean());
+        var history = await Call("search_email_contacts", new { accountId = "own", query = "source@local.test" });
+        Assert.IsTrue(history.GetProperty("contacts")[0].GetProperty("inAddressBook").ValueKind == JsonValueKind.Null);
         var byMail = await Call("search_contacts", new { query = "alt@local.test" });
         Assert.AreEqual(1, byMail.GetProperty("contacts").GetArrayLength());
         if (schemas.ContainsKey("create_contact"))

@@ -18,12 +18,14 @@ public sealed class GetEmailsTool(
     IProviderServiceFactory providerFactory,
     ILogger<GetEmailsTool> logger)
 {
-    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Get recent emails from one or all accounts, sorted newest first. Returns id, accountId, subject, from, receivedDateTime, isRead, hasAttachments, isDraft, draftId (the id the draft tools take; null unless isDraft). Use get_email_details for full body content. Use accountId from list_accounts to scope to a specific account.")]
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = true, Idempotent = true), Description("Follow nextCursor with unchanged filters if needed. Get recent emails from one or all accounts, sorted newest first. Returns id, accountId, subject, from, receivedDateTime, isRead, hasAttachments, isDraft, draftId (the id the draft tools take; null unless isDraft). Use get_email_details for full body content. Use accountId from list_accounts to scope to a specific account.")]
     public async Task<string> GetEmails(
         [Description("Account ID to query, or omit for all accounts. Obtain from list_accounts.")] string? accountId = null,
-        [Description("Maximum number of emails to return per account (default 20)")] int count = 20,
+        [Description("Page size across accounts (default 15, capped at 30)")] int count = 15,
         [Description("If true, only return unread emails")] bool unreadOnly = false,
-        [Description("Folder to read instead of the default view: 'inbox', 'archive', 'trash', 'spam', 'drafts', 'sentitems' (aliases 'deleteditems'='trash', 'junkemail'='spam'), or a folder ID (Microsoft), label ID (Google) or folder name (IMAP). Use this to find a message after move_email.")] string? folder = null)
+        [Description("Folder to read instead of the default view: 'inbox', 'archive', 'trash', 'spam', 'drafts', 'sentitems' (aliases 'deleteditems'='trash', 'junkemail'='spam'), or a folder ID (Microsoft), label ID (Google) or folder name (IMAP). Use this to find a message after move_email.")] string? folder = null,
+        [Description("nextCursor from this listing, with unchanged filters.")] string? cursor = null,
+        CancellationToken cancellationToken = default)
     {
         logger.LogInformation("Getting emails: accountId={AccountId}, count={Count}, unreadOnly={UnreadOnly}, folder={Folder}",
             accountId, count, unreadOnly, folder);
@@ -54,6 +56,17 @@ public sealed class GetEmailsTool(
             };
         }
 
+        if (count < 1) throw new McpException("Use a positive count.");
+        var scope = MailPages.Scope(validAccounts, new { tool = nameof(GetEmailsTool), unreadOnly, folder });
+        var imapProviders = new System.Collections.Concurrent.ConcurrentDictionary<string, Adjutant.Core.Providers.ImapProviderService>();
+        if (cursor != null)
+        {
+            foreach (var a in validAccounts)
+                if (providerFactory.GetProvider(a.Provider) is Adjutant.Core.Providers.ImapProviderService service)
+                    imapProviders[a.Id] = service;
+            return await MailPages.Continue(scope, cursor, count, new(imapProviders), cancellationToken);
+        }
+
         try
         {
             // Query all accounts in parallel
@@ -62,8 +75,23 @@ public sealed class GetEmailsTool(
                 try
                 {
                     var provider = providerFactory.GetProvider(account!.Provider);
-                    var emails = await provider.GetEmailsAsync(account.Id, count, unreadOnly, folder, CancellationToken.None);
-                    return emails;
+                    if (provider is Adjutant.Core.Providers.ImapProviderService imap)
+                    {
+                        imapProviders[account.Id] = imap;
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        limit.CancelAfter(TimeSpan.FromSeconds(25));
+                        var page = await imap.SearchMailboxAsync(account.Id, "", 50000, null, null,
+                            string.IsNullOrWhiteSpace(folder) ? "inbox" : folder, null, null, null, null,
+                            0, unreadOnly, null, limit.Token);
+                        lock (warnings)
+                            foreach (var warning in page.Warnings) warnings.Add(new { accountId = account.Id, warning });
+                        return (IEnumerable<EmailMessage>)page.Messages;
+                    }
+                    var emails = await provider.GetEmailsAsync(account.Id, 100, unreadOnly, folder, cancellationToken);
+                    var rows = emails.ToList();
+                    if (rows.Count >= 100)
+                        lock (warnings) warnings.Add(new { accountId = account.Id, warning = "Provider limit reached. Narrow the search." });
+                    return rows;
                 }
                 catch (Exception ex)
                 {
@@ -77,34 +105,7 @@ public sealed class GetEmailsTool(
             });
 
             var results = await Task.WhenAll(tasks);
-            var allEmails = results.SelectMany(e => e)
-                .OrderByDescending(e => e.ReceivedDateTime)
-                .ToList();
-
-            var response = new
-            {
-                emails = allEmails.Select(e => new
-                {
-                    id = e.Id,
-                    accountId = e.AccountId,
-                    subject = e.Subject,
-                    from = e.From,
-                    receivedDateTime = e.ReceivedDateTime,
-                    isRead = e.IsRead,
-                    hasAttachments = e.HasAttachments,
-                    isDraft = e.IsDraft,
-                    draftId = e.DraftId
-                }),
-                warnings = warnings.Count > 0 ? warnings : null
-            };
-
-            logger.LogInformation("Retrieved {Count} emails from {AccountCount} accounts",
-                allEmails.Count, validAccounts.Count);
-
-            return JsonSerializer.Serialize(response, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
+            return await MailPages.Start(scope, results.SelectMany(e => e), warnings, count, new(imapProviders), cancellationToken);
         }
         catch (Exception ex) when (ex is not McpException)
         {

@@ -397,4 +397,83 @@ def main():
     calendar()
 
 
+def search_pages():
+    before = len(messages())
+    with imaplib.IMAP4_SSL("imaps", ssl_context=ssl.create_default_context(), timeout=12) as c:
+        c.login("bob", "fixture")
+        assert c.create("History")[0] == "OK"
+        def seed_one(i):
+            m = EmailMessage()
+            m["From"] = "Example Person <person@sample.test>"
+            m["To"] = "bob@local.test"
+            m["Cc"] = "Office <office@sample.test>"
+            m["Reply-To"] = "Alternate <other@sample.test>"
+            m["Subject"] = f"Record {i} " + ("Ü"*500 if i < 50 else "sample")
+            m.set_content("content" if i else ("Long 😀 text " * 2000))
+            if not i:
+                m.add_attachment(DATA, maintype="application", subtype="octet-stream", filename="test.bin")
+            assert c.append("History", None, None, m.as_bytes())[0] == "OK"
+        for i in range(1000):
+            seed_one(i)
+        args = dict(accountId="bob", folder="History")
+        page = call("search_emails", **args)
+        assert page["returned"] <= 15 and page["hasMore"] and page["searchComplete"], str(page)[:300]
+        first = page["nextCursor"]
+        call("search_emails", accountId="alice", folder="History", cursor=first, error=True)
+        call("search_emails", **args, subject="other", cursor=first, error=True)
+        ids = set()
+        while True:
+            assert len(json.dumps(page, separators=(",",":")).encode()) <= 16384
+            assert 0 < page["returned"] <= 30 and page["searchComplete"]
+            for row in page["emails"]:
+                assert row["id"] not in ids and "body" not in row and not row["isRead"]
+                ids.add(row["id"])
+            if not page["hasMore"]:
+                break
+            page = call("search_emails", **args, cursor=page["nextCursor"], count=100)
+        assert len(ids) == 1000, len(ids)
+        listing = call("get_emails", **args, count=3)
+        second = call("get_emails", **args, count=3, cursor=listing["nextCursor"])
+        assert len({x["id"] for x in listing["emails"] + second["emails"]}) == 6
+        call("search_emails", **args, cursor=listing["nextCursor"], error=True)
+        hit, = call("search_emails", **args, unreadOnly=True, hasAttachments=True)["emails"]
+        date = hit["receivedDateTime"][:10]
+        assert call("search_emails", accountId="bob", fromDate=date, toDate=date)["emails"]
+        detail = dict(accountId="bob", emailId=hit["id"])
+        assert not call("get_email_details", **detail, mode="metadata")["body"]
+        preview = call("get_email_details", **detail, mode="preview")
+        assert preview["hasMore"] and len(preview["body"]) <= 1000
+        body, offset = "", 0
+        while offset is not None:
+            part = call("get_email_details", **detail, mode="full", offset=offset)
+            body += part["body"]
+            offset = part["nextOffset"]
+        assert body.strip() == ("Long 😀 text " * 2000).strip()
+        def history(term):
+            data = call("search_email_contacts", **args, query=term)
+            assert data["searchComplete"], data["warnings"]
+            return data["contacts"]
+        found = history("sample.test")
+        assert len(found) == 3, found
+        assert history("example person")[0]["receivedFrom"] == 1000
+        assert history("office@")[0]["cc"] == 1000
+        assert history("other@")[0]["differentReplyTo"]
+        sent = EmailMessage()
+        sent["From"], sent["To"] = "bob@local.test", "Example Person <PERSON@sample.test>"
+        sent.set_content("Test")
+        assert c.append("Sent", None, None, sent.as_bytes())[0] == "OK"
+        merged, = call("search_email_contacts", accountId="bob", query="person@sample.test")["contacts"]
+        assert merged["sentTo"] == 1 and merged["receivedFrom"] == 1000, merged
+        seed_one(1001)
+        assert history("person@")[0]["messageCount"] == 1001
+        c.select("History")
+        c.store("1", "+FLAGS", r"(\Deleted)")
+        c.expunge()
+        assert history("person@")[0]["messageCount"] == 1000
+        assert not call("search_email_contacts", accountId="alice", query="sample.test")["contacts"]
+    assert before == len(messages())
+    print("PASS 1000 messages, cursor isolation, date-only, attachments, Unicode chunks, encrypted index refresh and header roles")
+
+
 main()
+search_pages()

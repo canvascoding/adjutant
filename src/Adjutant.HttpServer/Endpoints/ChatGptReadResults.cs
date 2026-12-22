@@ -12,7 +12,7 @@ internal static class ChatGptReadResults
     private static readonly Dictionary<string, Contract> Contracts = BuildContracts();
 
     private static bool ContactTool(string? name) =>
-        name is "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details";
+        name is "list_address_books" or "get_contacts" or "resolve_contact" or "search_contacts" or "get_contact_details";
 
     public static IMcpServerBuilder WithChatGptReadResults(this IMcpServerBuilder builder, PublicProfile profile) =>
         builder.WithRequestFilters(filters =>
@@ -44,9 +44,9 @@ internal static class ChatGptReadResults
         var preview = !direct && tool.Name is "create_event" or "update_event";
         var external = tool.Name switch
         {
-            "list_accounts" or "list_mail_folders" or "get_emails" or "search_emails" or "get_email_details"
+            "list_accounts" or "list_mail_folders" or "get_emails" or "search_email_contacts" or "search_emails" or "get_email_details"
                 or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
-                or "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details"
+                or "list_address_books" or "get_contacts" or "resolve_contact" or "search_contacts" or "get_contact_details"
                 or "create_contact" or "update_contact" or "delete_contact"
                 or "create_draft" or "create_response_draft" or "update_draft"
                 or "get_email_attachment" or "import_chatgpt_file" => false,
@@ -105,6 +105,9 @@ internal static class ChatGptReadResults
                 && warnings.GetArrayLength() > 0)
                 summary += " Results may be incomplete. See warnings.";
 
+            if (data.TryGetProperty("hasMore", out var more) && more.ValueKind == JsonValueKind.True)
+                summary += " More available. Continue only if needed.";
+
             result.StructuredContent = data;
             result.Content = [new TextContentBlock { Text = summary }];
             return result;
@@ -144,15 +147,27 @@ internal static class ChatGptReadResults
         }));
         var emails = ArrayOf(ObjectOf(new
         {
-            id = str, accountId = str, subject = str, from = str, receivedDateTime = str,
+            id = str, accountId = str, folder = optional, subject = str, from = str, receivedDateTime = str,
             isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional
         }));
-        var mailList = Result(new { emails, warnings }, "emails", "messages");
+        var number = new { type = "integer" };
+        var mailList = Result(new { emails, warnings, returned = number, hasMore = flag, nextCursor = optional, searchComplete = flag }, "emails", "messages");
         var contacts = ArrayOf(ObjectOf(new
         {
             id = str, accountId = str, displayName = str, addressBookName = optional, emailAddresses = strings,
             phoneNumbers = strings, companyName = str, jobTitle = str
         }));
+        var history = Result(new
+        {
+            contacts = ArrayOf(ObjectOf(new
+            {
+                name = str, email = str, company = str, source = str,
+                inAddressBook = new { type = new[] { "boolean", "null" } },
+                messageCount = number, lastContact = optional, sentTo = number, receivedFrom = number,
+                cc = number, replyTo = number, differentReplyTo = flag
+            })),
+            returned = number, hasMore = flag, ambiguous = flag, searchComplete = flag, warnings
+        }, "contacts", "candidate addresses");
         var contactList = Result(new { contacts, warnings }, "contacts", "contacts");
         var calendars = ArrayOf(ObjectOf(new
             { id = str, accountId = str, name = str, owner = str, canEdit = flag, isDefault = flag }));
@@ -188,6 +203,8 @@ internal static class ChatGptReadResults
             ["list_address_books"] = Result(new { accountId = str, addressBooks = strings }, "addressBooks", "address books"),
             ["get_contacts"] = contactList,
             ["search_contacts"] = contactList,
+            ["search_email_contacts"] = history,
+            ["resolve_contact"] = history,
             ["get_contact_details"] = Result(new
             {
                 id = str, accountId = str, displayName = str, addressBookName = optional, givenName = str, surname = str,
@@ -203,16 +220,13 @@ internal static class ChatGptReadResults
             ["get_emails"] = mailList,
             ["list_mail_folders"] = Result(new { accountId = str, folders = ArrayOf(ObjectOf(new
                 { path = str, name = str, separator = str, selectable = flag, included = flag })) }, "folders", "folders"),
-            ["search_emails"] = Result(new { emails = ArrayOf(ObjectOf(new
-            {
-                id = str, accountId = str, folder = optional, subject = str, from = str, receivedDateTime = str,
-                isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional
-            })), warnings }, "emails", "messages"),
+            ["search_emails"] = mailList,
             ["list_calendars"] = Result(new { calendars, warnings }, "calendars", "calendars"),
             ["get_calendar_events"] = Result(new { timezone = str, events, warnings }, "events", "events"),
             ["get_email_details"] = Result(new
             {
                 id = str, accountId = str, subject = str, from = str, fromName = str,
+                mode = str, offset = number, hasMore = flag, nextOffset = new { type = new[] { "integer", "null" } },
                 to = strings, cc = strings, body = str, bodyFormat = str, receivedDateTime = str,
                 isRead = flag, hasAttachments = flag, isDraft = flag, draftId = optional,
                 attachments = ArrayOf(ObjectOf(new { name = str, size = new { type = "integer" },

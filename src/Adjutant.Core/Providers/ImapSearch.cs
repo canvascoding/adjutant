@@ -79,9 +79,30 @@ public partial class ImapProviderService
         return null;
     }
 
+    // Large result sets need only immutable IDs and dates for sorting. Fetch the
+    // envelope and MIME structure just for the current page, never the mail body.
+    internal async Task<List<EmailMessage>> ReadPageAsync(string accountId, IEnumerable<string> ids, CancellationToken ct)
+    {
+        var cfg = await ResolveConfigAsync(accountId);
+        return await WithImapAsync(cfg, async client =>
+        {
+            var results = new List<EmailMessage>();
+            foreach (var group in ids.Select(ParseEmailId).GroupBy(k => (k.Folder, k.UidValidity)))
+            {
+                var f = await OpenFolderAsync(client, group.Key.Folder, FolderAccess.ReadOnly, ct);
+                if (f.UidValidity != group.Key.UidValidity) continue;
+                var batch = group.Select(x => new UniqueId(x.Uid)).ToArray();
+                var summaries = await f.FetchAsync(batch, EnvelopeItems & ~MessageSummaryItems.Headers, ct);
+                results.AddRange(summaries.Where(x => x.Envelope != null && batch.Contains(x.UniqueId))
+                    .Select(x => SummaryToEmail(x, f.FullName, f.UidValidity, accountId)));
+            }
+            return results;
+        }, ct);
+    }
+
     internal async Task<(List<EmailMessage> Messages, List<string> Warnings)> SearchMailboxAsync(
         string accountId, string query, int count, DateTime? from, DateTime? to, string? folder,
-        string? sender, string? recipient, string? subject, string? body, int folderOffset, CancellationToken ct)
+        string? sender, string? recipient, string? subject, string? body, int folderOffset, bool unreadOnly, bool? hasAttachments, CancellationToken ct)
     {
         var cfg = await ResolveConfigAsync(accountId);
         var filter = string.IsNullOrWhiteSpace(query) ? SearchQuery.All :
@@ -91,6 +112,7 @@ public partial class ImapProviderService
         if (!string.IsNullOrWhiteSpace(recipient)) filter = filter.And(SearchQuery.HeaderContains("To", recipient).Or(SearchQuery.HeaderContains("Cc", recipient)));
         if (!string.IsNullOrWhiteSpace(subject)) filter = filter.And(SearchQuery.SubjectContains(subject));
         if (!string.IsNullOrWhiteSpace(body)) filter = filter.And(SearchQuery.BodyContains(body));
+        if (unreadOnly) filter = filter.And(SearchQuery.NotSeen);
         if (from.HasValue) filter = filter.And(SearchQuery.DeliveredAfter(from.Value.Date));
         if (to.HasValue) filter = filter.And(SearchQuery.DeliveredBefore(to.Value.Date.AddDays(1)));
 
@@ -131,10 +153,30 @@ public partial class ImapProviderService
                 {
                     await f.OpenAsync(FolderAccess.ReadOnly, page.Token);
                     if (f.Count == 0) continue;
-                    var ids = (await f.SearchAsync(filter, page.Token)).OrderByDescending(u => u.Id).Take(count).ToArray();
-                    if (ids.Length == 0) continue;
-                    var summaries = await f.FetchAsync(ids, EnvelopeItems & ~MessageSummaryItems.Headers, page.Token);
-                    results.AddRange(summaries.Select(s => SummaryToEmail(s, f.FullName, f.UidValidity, accountId)));
+                    var ids = await f.SearchAsync(filter, page.Token);
+                    var defer = ids.Count > 30;
+                    var items = defer ? MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate
+                        : EnvelopeItems & ~MessageSummaryItems.Headers;
+                    if (hasAttachments.HasValue) items |= MessageSummaryItems.BodyStructure;
+                    foreach (var batch in ids.OrderByDescending(u => u.Id).Chunk(hasAttachments.HasValue ? 250 : 1000))
+                    {
+                        var summaries = await f.FetchAsync(batch, items, page.Token);
+                        var requested = batch.ToHashSet();
+                        foreach (var summary in summaries.Where(s => requested.Contains(s.UniqueId) && (defer || s.Envelope != null)))
+                        {
+                            if (hasAttachments.HasValue && summary.Attachments.Any() != hasAttachments.Value) continue;
+                            if (results.Count == count)
+                            {
+                                warnings.Add("Snapshot limit reached. Split this search into smaller date ranges or folders.");
+                                return (results, warnings);
+                            }
+                            results.Add(defer ? new EmailMessage
+                            {
+                                AccountId = accountId, Id = FormatEmailId(f.FullName, f.UidValidity, summary.UniqueId.Id),
+                                ReceivedDateTime = (summary.InternalDate ?? DateTimeOffset.MinValue).UtcDateTime
+                            } : SummaryToEmail(summary, f.FullName, f.UidValidity, accountId));
+                        }
+                    }
                 }
                 catch (Exception ex) when (page.IsCancellationRequested && !ct.IsCancellationRequested &&
                     (ex is OperationCanceledException || IsConnectionException(ex)))

@@ -18,8 +18,8 @@ internal static class ReviewedTools
         bool Allowed(string? name, System.Security.Claims.ClaimsPrincipal? principal) => name switch
         {
             "list_accounts" or "list_calendars" or "get_calendar_events" or "get_calendar_event_details"
-                or "get_emails" or "list_mail_folders" or "search_emails" or "get_email_details" => true,
-            "list_address_books" or "get_contacts" or "search_contacts" or "get_contact_details"
+                or "get_emails" or "list_mail_folders" or "search_email_contacts" or "search_emails" or "get_email_details" => true,
+            "list_address_books" or "get_contacts" or "resolve_contact" or "search_contacts" or "get_contact_details"
                 => principal?.HasClaim(Identity.AuthorizationEndpoint.ContactsClaim, "yes") == true,
             "delete_contact" => profile.CanDeleteContacts(principal),
             "create_contact" or "update_contact" => profile.CanEditContacts(principal),
